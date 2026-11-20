@@ -80,3 +80,16 @@ test('ignoring traceparent always preserves strict duplicates in a protected coh
     assert.equal(analyze(blocked).traceSplit, undefined);
   }
 });
+
+test('moving a trace Vary signal between navigations cannot change cohort matching', () => {
+  const records = () => [request(0,1),request(5,2),request(10,1),request(15,2)]
+    .map((record,i) => ({...record,pageref: i < 2 ? 'page-a' : 'page-b'}));
+  const left = records(), right = records();
+  left[0].response.headers.push(pair('Vary','traceparent'));
+  right[2].response.headers.push(pair('Vary','traceparent'));
+  for (const har of [left,right]) {
+    assert.equal(analyze(har,true).repeatCount,0);
+    assert.equal(analyze(har).traceSplit,undefined);
+  }
+  assert.equal(compareResults(analyze(left,true),analyze(right,true)).coverage.sharedResources,2);
+});

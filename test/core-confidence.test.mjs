@@ -83,6 +83,41 @@ test('wildcard or malformed Vary withholds conclusions; stable named variants al
   }
 });
 
+test('changing response order cannot move repeats between Vary schemas for the same request', () => {
+  const series = (rules, encoding = 'gzip') => rules.map((vary, i) => call(String(i).padStart(3, '0'), {
+    headers: [field('Accept-Encoding', encoding),field('Accept-Language','en')],
+    responseHeaders: vary ? [field('Vary', vary)] : [],
+  }));
+  const before = analyze(series(['', 'Accept-Encoding']));
+  const after = analyze(series(['Accept-Encoding', '']));
+  for (const [left,right] of [[before,after],[after,before]]) {
+    const comparison = compareResults(left,right);
+    assert.equal(comparison.coverage.sharedResources,1);
+    assert.equal(comparison.rows[0].state,'unchanged');
+    assert.deepEqual([comparison.rows[0].repeatDelta,comparison.rows[0].overlapDelta],[0,0]);
+  }
+  const split = analyze(series(['Accept-Encoding','Accept-Language','']));
+  const combined = analyze(series(['','ACCEPT-LANGUAGE, accept-encoding','']));
+  assert.equal(compareResults(split,combined).rows[0].state,'unchanged');
+  assert.equal(compareResults(split,before).rows[0].state,'coverage-changed');
+  const both = analyze([...series(['', 'Accept-Encoding']), ...series(['Accept-Encoding'],'br')]);
+  const changed = analyze([...series(['Accept-Encoding','']), ...series(['Accept-Encoding','Accept-Encoding'],'br')]);
+  assert.equal(compareResults(both,changed).rows[0].state,'increased');
+});
+
+test('unbounded Vary poisons only that request signature; sibling increases remain provable', () => {
+  const base = call('000');
+  const wildcard = call('001', {responseHeaders:[field('Vary','*')]});
+  const sibling = call('002', {subject:'secret-B'});
+  for (const [a,b] of [[base,wildcard],[wildcard,base]]) {
+    const left = analyze([a,b,sibling]);
+    const right = analyze([a,b,sibling,call('003', {subject:'secret-B'})]);
+    const diff = compareResults(left,right);
+    assert.equal(diff.coverage.sharedResources,1);
+    assert.deepEqual([diff.rows[0].state,diff.rows[0].partialCoverage,diff.rows[0].repeatDelta],['increased',true,null]);
+  }
+});
+
 test('unknown overlap is bounded and cannot mask a provable increase', () => {
   const uncertain = analyze([call('000', {time: -1}), call('001'), call('002')]);
   assert.equal(uncertain.overlapCount, 1);

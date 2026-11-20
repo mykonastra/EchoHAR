@@ -407,6 +407,7 @@ function compareResourceEvidence(before, after, method, endpoint) {
   for (const [resource, left] of initial) {
     const right = current.get(resource);
     if (!right || !left.comparable || !right.comparable || left.success !== right.success) continue;
+    if (left.vary.size !== right.vary.size || [...left.vary].some(name => !right.vary.has(name))) continue;
     sharedResources++;
     rises ||= right.repeats > left.repeats || right.overlaps > left.overlaps + left.unknown;
     falls ||= right.repeats < left.repeats || left.overlaps > right.overlaps + right.unknown;
@@ -567,11 +568,13 @@ function parseRequest(entry, index) {
   const traceIdentity = hasTrace ? key(plainHeaders) : identity;
   // Custom headers can select a tenant, credential or representation. Keep every
   // recorded field private, excluding only the known tracing header when safe.
-  const resourceKey = JSON.stringify([url.href, vary, cookies, plainHeaders]);
+  // Response order must not change which private resource receives repeat counts.
+  // All recorded request fields already distinguish possible Vary-selected values.
+  const resourceKey = JSON.stringify([request.method, url.href, cookies, plainHeaders]);
   return {
     identity, traceIdentity, hasTrace, protectedVary, resourceKey,
-    strictResourceKey: hasTrace ? JSON.stringify([url.href, vary, cookies, headers]) : resourceKey,
-    comparable: vary !== null,
+    strictResourceKey: hasTrace ? JSON.stringify([request.method, url.href, cookies, headers]) : resourceKey,
+    vary,
     method: request.method,
     endpoint: url.origin + url.pathname,
     initiator: initiatorLocation(entry._initiator),
@@ -688,13 +691,13 @@ function analyzeHar(har, { windowMs = 5000, ignoreTraceparent = false } = {}) {
     const row = parseRequest(entries[i], i);
     if (row === undefined) unusableEntries++;
     if (!row) continue;
-    if (row.protectedVary) protectedCohorts.add(row.traceIdentity);
+    if (row.protectedVary) protectedCohorts.add(row.resourceKey);
     eligible.push(row);
   }
   for (const row of eligible) {
     // A Vary on either response protects the entire otherwise matching cohort.
     // This keeps identical requests together even when their response metadata differs.
-    const protectedTrace = protectedCohorts.has(row.traceIdentity);
+    const protectedTrace = protectedCohorts.has(row.resourceKey);
     const identity = ignoreTraceparent && !protectedTrace ? row.traceIdentity : row.identity;
     if (!byIdentity.has(identity)) byIdentity.set(identity, []);
     byIdentity.get(identity).push(row);
@@ -705,9 +708,11 @@ function analyzeHar(har, { windowMs = 5000, ignoreTraceparent = false } = {}) {
     const successful = (row.status >= 200 && row.status < 300) || row.status === 304;
     const resourceKey = protectedTrace ? row.strictResourceKey : row.resourceKey;
     if (!urls.has(resourceKey)) {
-      urls.set(resourceKey, { comparable: row.comparable, success: false, repeats: 0, overlaps: 0, unknown: 0 });
+      urls.set(resourceKey, { comparable: true, vary: new Set(), success: false, repeats: 0, overlaps: 0, unknown: 0 });
     }
     row.resourceStats = urls.get(resourceKey);
+    if (row.vary === null) row.resourceStats.comparable = false;
+    else for (const name of row.vary) row.resourceStats.vary.add(name);
     row.resourceStats.success ||= successful;
   }
   const eligibleRequests = eligible.length;
