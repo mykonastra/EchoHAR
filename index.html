@@ -1,0 +1,871 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'">
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <meta name="theme-color" content="#26223f">
+  <title>EchoHAR — request inspector</title>
+  <link rel="icon" href="data:,">
+  <style>
+:root {
+  --ink: #25243a;
+  --muted: #635f75;
+  --line: #dedde6;
+  --canvas: #f6f6f9;
+  --plum: #594198;
+  --light-plum: #f0ecfa;
+  --night: #27243f;
+  --lilac: #c6b6ff;
+  --mint: #80e0c4;
+  --mono: "IBM Plex Mono", "Cascadia Code", Consolas, monospace;
+  font-family: "Instrument Sans", "Segoe UI", Arial, sans-serif;
+  color: var(--ink);
+  background: var(--canvas);
+  font-synthesis: none;
+}
+* { box-sizing: border-box; }
+body { margin: 0; font-size: 15px; }
+button, select { font: inherit; color: inherit; }
+button { cursor: pointer; }
+:focus-visible { outline: 3px solid #9b76df; outline-offset: 3px; }
+[hidden] { display: none !important; }
+.shell { width: min(1336px, 100%); margin-inline: auto; padding-inline: clamp(18px, 4.4vw, 68px); }
+.masthead { background: var(--night); color: white; border-bottom: 3px solid #a997dc; }
+.masthead-inner { height: 62px; display: flex; align-items: center; justify-content: space-between; }
+.wordmark { display: flex; align-items: center; font-size: 25px; font-weight: 700; letter-spacing: -1.5px; line-height: 1; }
+.wordmark-tail { color: var(--lilac); }
+.echo-mark { position: relative; display: block; width: 33px; height: 29px; margin-right: 9px; }
+.echo-mark i { position: absolute; left: 0; top: 4px; display: block; width: 15px; height: 20px; border: 2px solid #d8ccfc; border-radius: 3px; transform: skew(-13deg); background: var(--night); }
+.echo-mark i:nth-child(2) { left: 7px; border-color: #ae9adf; }
+.echo-mark i:nth-child(3) { left: 14px; border-color: #e4dafa; background: #d1bfff; }
+.local-tag { display: inline-flex; gap: 8px; align-items: center; color: #e1deec; font-size: 13px; }
+.local-tag span { width: 7px; height: 7px; background: var(--mint); border-radius: 50%; }
+.intro { display: flex; align-items: center; justify-content: space-between; gap: 24px; padding-block: clamp(25px, 3vw, 40px) 26px; }
+h1, h2, h3, p, dl, dd { margin: 0; }
+h1 { font-size: clamp(34px, 4.2vw, 54px); font-weight: 650; line-height: 1.05; letter-spacing: -.055em; }
+.intro p { margin-top: 10px; color: var(--muted); font-size: 16px; line-height: 1.5; }
+.actions { display: flex; align-items: stretch; gap: 9px; flex: none; }
+.button { display: inline-flex; align-items: center; justify-content: center; gap: 8px; padding: 10px 16px; min-height: 41px; border-radius: 7px; border: 1px solid transparent; font-weight: 600; font-size: 14px; }
+.button.primary { background: var(--plum); color: white; }
+.button.primary:hover { background: #46317f; }
+.button.quiet { background: #fff; border-color: #cecbd9; }
+.button.quiet:hover, .more-button:hover { background: #f4f2fa; }
+.button:disabled { opacity: .6; cursor: wait; }
+#message { padding: 11px 15px; border-radius: 6px; margin-bottom: 14px; color: #774b10; background: #fff1d5; overflow-wrap: anywhere; }
+.capture-panel, .panel { border: 1px solid var(--line); background: #fff; border-radius: 11px; }
+.capture-toolbar { padding: 12px clamp(14px, 2vw, 25px); display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; border-bottom: 1px solid var(--line); }
+.source-info { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; min-width: 0; }
+.capture-name { padding: 4px 9px; border-radius: 5px; color: #564080; background: var(--light-plum); font-size: 13px; font-weight: 650; overflow-wrap: anywhere; }
+.source-detail, .window-label { font-size: 13px; color: var(--muted); }
+.window-label { display: inline-flex; align-items: center; gap: 8px; }
+select { border: 1px solid #d4d1df; border-radius: 5px; background: white; padding: 5px 7px; color: var(--ink); cursor: pointer; }
+.text-button { border: 0; padding: 4px 0; color: var(--plum); background: none; text-decoration: underline; font-size: 13px; }
+.metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); padding: 19px 0 21px; }
+.metrics > div { padding-inline: clamp(14px, 2vw, 25px); }
+.metrics > div + div { border-left: 1px solid var(--line); }
+.metrics dt { font-size: 14px; color: var(--muted); }
+.metrics dd { font-size: clamp(27px, 3.1vw, 42px); line-height: 1.1; font-weight: 600; letter-spacing: -.055em; margin-top: 5px; font-variant-numeric: tabular-nums; }
+.metrics dd small { font-size: .5em; letter-spacing: -.025em; font-weight: 500; color: var(--muted); margin-left: .22em; }
+.byte-note { font-size: 12px; color: var(--muted); border-top: 1px solid var(--line); padding: 7px 20px; }
+.workspace { margin-top: 19px; display: grid; grid-template-columns: minmax(270px, .79fr) minmax(0, 1.55fr); gap: 17px; align-items: start; }
+.panel { overflow: hidden; min-width: 0; }
+.panel-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 19px 20px 15px; }
+h2 { font-size: 19px; font-weight: 650; letter-spacing: -.035em; }
+.filter-wrap { padding: 0 18px 14px; }
+.filters { display: inline-flex; padding: 3px; background: #f0eff4; border-radius: 6px; }
+.filters button { border: 0; background: transparent; padding: 5px 10px; font-weight: 550; font-size: 13px; border-radius: 4px; color: var(--muted); }
+.filters button[aria-pressed="true"] { color: var(--ink); background: white; box-shadow: 0 1px 3px #2d204e24; }
+.group-row { width: 100%; display: block; text-align: left; position: relative; padding: 13px 20px 12px; border: 0; border-top: 1px solid var(--line); background: #fff; }
+.group-row:hover { background: #f8f7fb; }
+.group-row[aria-pressed="true"] { background: #f3effb; }
+.group-row[aria-pressed="true"]::before { content: ""; position: absolute; inset: -1px auto 0 0; width: 4px; background: #8261bc; }
+.group-row:focus-visible { outline-offset: -4px; }
+.group-first, .group-meta { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.method { padding: 2px 4px; font: 600 10px/1.4 var(--mono); color: #36596b; background: #e4f0f4; border-radius: 3px; flex: none; letter-spacing: .03em; }
+.group-path { display: block; font: 600 14px/1.5 var(--mono); letter-spacing: -.025em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.group-meta { justify-content: space-between; color: var(--muted); margin-top: 6px; font-size: 12px; }
+.group-meta span:last-child { font-variant-numeric: tabular-nums; }
+#group-id { font: 12px/1 var(--mono); color: var(--muted); }
+.detail-panel .panel-heading { border-bottom: 1px solid var(--line); }
+.detail-body { padding: 17px 19px 15px; }
+.endpoint-heading { display: flex; align-items: baseline; gap: 8px; margin-bottom: 4px; }
+.endpoint-heading h3 { font: 600 18px/1.4 var(--mono); letter-spacing: -.045em; overflow-wrap: anywhere; }
+.detail-host { color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
+.plot { background: var(--night); border-radius: 7px; color: white; margin-top: 16px; padding: 13px 15px 10px; }
+.plot-head { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; justify-content: space-between; margin-bottom: 12px; }
+.plot-title { color: #f5f3ff; font-size: 13px; font-weight: 600; }
+.legend { display: inline-flex; gap: 12px; color: #dbd8e9; font-size: 11px; }
+.legend span { display: inline-flex; align-items: center; gap: 5px; }
+.legend i { width: 9px; height: 5px; border-radius: 1px; background: var(--lilac); }
+.legend span:last-child i { background: var(--mint); }
+.plot-row { display: grid; grid-template-columns: 33px 1fr; gap: 7px; align-items: stretch; height: 20px; }
+.plot-index { font: 11px/20px var(--mono); color: #cecadd; }
+.track { position: relative; min-width: 0; border-right: 1px solid #554f6c; background-image: repeating-linear-gradient(to right, #59526e 0, #59526e 1px, transparent 1px, transparent 25%); }
+.bar { display: block; position: absolute; top: 5px; height: 10px; min-width: 2px; background: var(--lilac); border-radius: 2px; }
+.bar.is-overlap { background: var(--mint); }
+.bar.unknown { height: 9px; width: 3px; border: 1px solid white; background: transparent; border-radius: 0; }
+.axis { display: flex; justify-content: space-between; margin: 4px 0 0 40px; font: 10px/1.4 var(--mono); color: #cecadd; }
+.table-wrap { width: 100%; overflow-x: auto; margin-top: 12px; container-type: inline-size; }
+.request-table { width: 100%; border-collapse: collapse; text-align: right; white-space: nowrap; }
+.request-table th { font-weight: 500; color: var(--muted); font-size: 12px; }
+.request-table td { font: 12px/1.45 var(--mono); }
+.request-table td, .request-table th { padding: 6px 5px; border-bottom: 1px solid #e8e7ed; }
+.request-table th:first-child, .request-table td:first-child { text-align: left; padding-left: 0; }
+.request-table th:last-child, .request-table td:last-child { padding-right: 0; }
+.request-table tbody tr:last-child td { border-bottom: 0; }
+.request-table .cached { margin-left: 4px; color: var(--muted); font: 11px/1 var(--mono); }
+.call-site, .source-heading { text-align: left; }
+.source-name { display: inline-flex; max-width: min(23ch, 26cqw); vertical-align: bottom; color: var(--plum); }
+.script-file { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.script-line { flex: none; }
+.mobile-source-label { display: none; }
+@container (max-width: 530px) {
+  .has-source, .has-source thead, .has-source tbody { display: block; }
+  .has-source tr { display: grid; grid-template-columns: 1fr 1fr 1.2fr .65fr 1.25fr; border-bottom: 1px solid #e8e7ed; }
+  .has-source tbody tr:last-child { border-bottom: 0; }
+  .has-source td, .has-source th { padding-inline: 2px; border: 0; }
+  .has-source .source-heading, .has-source .missing-source { display: none; }
+  .has-source .call-site { grid-column: 1 / -1; padding: 0 0 5px; }
+  .has-source .mobile-source-label { display: inline; color: var(--muted); font: 12px/1.45 "Segoe UI", sans-serif; }
+  .has-source .source-name { max-width: 65cqw; }
+  .has-source .cached { display: block; }
+}
+.more-button { padding: 9px 12px; font-size: 13px; font-weight: 550; border: 1px solid #d9d6e3; border-radius: 5px; background: white; margin-top: 12px; }
+#more-groups { margin: 12px 18px; }
+.empty-state { padding: 18px 20px 23px; }
+.empty-state p:first-child { font-weight: 600; margin-bottom: 5px; }
+.empty-state p:last-child { color: var(--muted); font-size: 14px; line-height: 1.5; }
+.page-foot { display: flex; justify-content: space-between; gap: 8px 20px; flex-wrap: wrap; padding: 15px 2px 24px; color: var(--muted); font-size: 12px; }
+.sr-only, .clipboard-field { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.manual-copy { display: block; width: 100%; min-height: 125px; font: 12px/1.4 var(--mono); margin-top: 8px; }
+.pagination { display: flex; gap: 8px; align-items: center; margin-top: 12px; font-size: 12px; color: var(--muted); }
+.pagination .more-button { margin: 0; }
+.pagination .more-button:disabled { opacity: .55; cursor: default; }
+#drop-overlay { position: fixed; inset: 0; background: #292240c9; color: white; display: grid; place-items: center; z-index: 3; pointer-events: none; }
+#drop-overlay div { border: 2px dashed #cdc1ed; border-radius: 15px; padding: 38px; font-size: 24px; font-weight: 600; }
+@media (max-width: 760px) {
+  .workspace { grid-template-columns: 1fr; }
+  .intro { align-items: start; flex-wrap: wrap; gap: 15px; }
+  .intro h1 { font-size: 39px; }
+  #group-list { max-height: 290px; overflow-y: auto; }
+  .metrics dt { font-size: 12px; }
+}
+@media (max-width: 530px) {
+  .masthead-inner { height: 52px; }
+  .intro { padding-block: 23px 18px; }
+  .capture-toolbar { align-items: flex-start; gap: 10px; }
+  .source-info { width: 100%; gap: 7px; }
+  .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); row-gap: 18px; padding-block: 15px; }
+  .metrics > div:nth-child(3) { border-left: 0; }
+  .detail-body { padding: 15px 12px; }
+  .panel-heading { padding-inline: 14px; }
+  .plot { padding-inline: 10px; }
+  .endpoint-heading h3 { font-size: 16px; }
+}
+
+</style>
+</head>
+<body>
+  <header class="masthead">
+    <div class="shell masthead-inner">
+      <div class="wordmark"><span class="echo-mark" aria-hidden="true"><i></i><i></i><i></i></span>Echo<span class="wordmark-tail">HAR</span></div>
+      <span class="local-tag"><span aria-hidden="true"></span> Runs locally</span>
+    </div>
+  </header>
+  <main class="shell" id="main">
+    <section class="intro" aria-labelledby="page-title">
+      <div>
+        <h1 id="page-title">Request inspector</h1>
+        <p>Find repeated requests in a browser network capture.</p>
+      </div>
+      <div class="actions">
+        <button id="copy-report" class="button quiet" type="button" title="Copy a Markdown report with anonymous group IDs">
+          <svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"/></svg>
+          <span id="copy-label">Copy report</span>
+        </button>
+        <button id="open-file" class="button primary" type="button">
+          <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 8V6a2 2 0 0 1 2-2h5l2 3h6a2 2 0 0 1 2 2v1M3 9h17.5a1 1 0 0 1 1 1.2L19.7 18a2 2 0 0 1-2 1.5H5a2 2 0 0 1-2-2Z"/></svg>
+          Open HAR
+        </button>
+        <input id="file-input" type="file" accept=".har,.json,application/json" hidden>
+      </div>
+    </section>
+    <div id="message" role="status" aria-live="polite" hidden></div>
+    <section class="capture-panel" aria-label="Capture summary">
+      <div class="capture-toolbar">
+        <div class="source-info">
+          <span class="capture-name" id="capture-name">Demo capture</span>
+          <span class="source-detail" id="source-detail"></span>
+          <button type="button" class="text-button" id="load-demo" hidden>Load demo</button>
+        </div>
+        <label for="window-select" class="window-label">Repeat window
+          <select id="window-select">
+            <option value="1000">1 second</option>
+            <option value="5000" selected>5 seconds</option>
+            <option value="10000">10 seconds</option>
+          </select>
+        </label>
+      </div>
+      <dl class="metrics">
+        <div title="Clusters of matching GET or HEAD requests"><dt>Repeat groups</dt><dd id="metric-groups">—</dd></div>
+        <div title="Every request after the first in a group"><dt>Repeated requests</dt><dd id="metric-repeats">—</dd></div>
+        <div title="Repeats that started while an earlier matching request was running"><dt>In-flight overlaps</dt><dd id="metric-overlap">—</dd></div>
+        <div title="Known transfer sizes of repeated requests"><dt>Repeat transfer</dt><dd id="metric-bytes">—</dd></div>
+      </dl>
+      <p id="byte-note" class="byte-note" hidden></p>
+    </section>
+    <div class="workspace">
+      <section class="group-panel panel" aria-labelledby="list-title">
+        <div class="panel-heading"><h2 id="list-title">Request groups</h2></div>
+        <div class="filter-wrap"><div class="filters" role="group" aria-label="Filter request groups">
+          <button type="button" data-filter="all" aria-pressed="true">All groups</button>
+          <button type="button" data-filter="overlap" aria-pressed="false">Overlapping</button>
+        </div></div>
+        <div id="group-list"></div>
+        <button type="button" class="more-button" id="more-groups" hidden>Show more groups</button>
+      </section>
+      <section class="detail-panel panel" aria-labelledby="timeline-title">
+        <div class="panel-heading"><h2 id="timeline-title">Request timeline</h2><span id="group-id"></span></div>
+        <div id="inspector"></div>
+      </section>
+    </div>
+    <footer class="page-foot"><span>Drop a HAR anywhere to inspect it.</span><span>Shared reports omit URLs and filenames.</span></footer>
+  </main>
+  <div id="drop-overlay" hidden><div>Drop a HAR to inspect</div></div>
+  <script type="module">
+const { analyzeHar } = (() => {
+const timestampPattern = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:?\d\d)$/i;
+
+function pairsForIdentity(items, headers) {
+  if (items === undefined) return undefined;
+  if (!Array.isArray(items)) return null;
+  const pairs = [];
+  for (const item of items) {
+    if (typeof item?.name !== 'string' || typeof item.value !== 'string') return null;
+    pairs.push([headers ? item.name.toLowerCase() : item.name, item.value]);
+  }
+  // Header order across names is immaterial. Stable sort preserves repeated fields.
+  if (headers) pairs.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  return pairs;
+}
+
+function sourceLocation(frame) {
+  if (typeof frame?.url !== 'string' || frame.url.length > 8192) return undefined;
+  let url;
+  try {
+    url = new URL(frame.url);
+  } catch {
+    return undefined;
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return undefined;
+  const path = url.origin + url.pathname;
+  if (path.length > 2048) return undefined;
+  const line = frame.lineNumber;
+  return Number.isSafeInteger(line) && line >= 0 && line < Number.MAX_SAFE_INTEGER
+    ? path + ':' + (line + 1)
+    : path;
+}
+
+function initiatorLocation(initiator) {
+  let stack = initiator?.stack;
+  // A single source location suffices. Bound inspection of long or malformed async chains.
+  for (let depth = 0; stack && depth < 8; depth++, stack = stack.parent) {
+    if (!Array.isArray(stack.callFrames)) continue;
+    for (const frame of stack.callFrames.slice(0, 32)) {
+      const location = sourceLocation(frame);
+      if (location) return location;
+    }
+  }
+  return initiator?.type === 'parser' ? sourceLocation(initiator) : undefined;
+}
+
+function parseRequest(entry, index) {
+  const request = entry?.request;
+  if (request?.method !== 'GET' && request?.method !== 'HEAD') return null;
+  if (entry.pageref !== undefined && typeof entry.pageref !== 'string') return null;
+  if (request.postData != null || request.bodySize > 0) return null;
+  if (typeof request.url !== 'string' || typeof entry.startedDateTime !== 'string') return null;
+  if (!timestampPattern.test(entry.startedDateTime)) return null;
+  const start = Date.parse(entry.startedDateTime);
+  if (!Number.isFinite(start)) return null;
+
+  let url;
+  try {
+    url = new URL(request.url);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
+  url.hash = '';
+  const headers = pairsForIdentity(request.headers, true);
+  const cookies = pairsForIdentity(request.cookies, false);
+  if (headers === null || cookies === null) return null;
+  if (headers?.some(([name, value]) => name === 'transfer-encoding' ||
+      (name === 'content-length' && !/^0+$/.test(value.trim())))) return null;
+
+  const response = entry.response;
+  const status = response?.status;
+  const bytes = response?._transferSize;
+  const cacheFlag = entry._fromCache ?? response?._fromCache;
+  return {
+    identity: JSON.stringify([entry.pageref, request.method, url.href, headers, cookies]),
+    method: request.method,
+    endpoint: url.origin + url.pathname,
+    initiator: initiatorLocation(entry._initiator),
+    index,
+    start,
+    durationMs: Number.isFinite(entry.time) && entry.time >= 0 ? entry.time : null,
+    status: Number.isInteger(status) && (status === 0 || (status >= 100 && status <= 599)) ? status : null,
+    bytes: Number.isSafeInteger(bytes) && bytes >= 0 ? bytes : null,
+    cache: status === 304 || cacheFlag === true || cacheFlag === 'disk' || cacheFlag === 'memory' ||
+      response?._fromDiskCache === true || response?._fromMemoryCache === true ||
+      entry._fromDiskCache === true || entry._fromMemoryCache === true,
+  };
+}
+
+function summarizeCluster(records, begin, end) {
+  const first = records[begin];
+  const count = end - begin;
+  const group = {
+    id: '', method: first.method, endpoint: first.endpoint, count, repeatCount: count - 1,
+    overlapCount: 0, repeatBytes: 0, unknownByteCount: 0, cacheCount: 0,
+    spanMs: records[end - 1].start - first.start, requests: [],
+  };
+  let latestKnownEnd = -Infinity;
+  for (let i = begin; i < end; i++) {
+    const { start, durationMs, status, bytes, cache } = records[i];
+    const offsetMs = start - first.start;
+    if (offsetMs < latestKnownEnd) group.overlapCount++;
+    if (durationMs !== null) latestKnownEnd = Math.max(latestKnownEnd, offsetMs + durationMs);
+    if (i > begin) {
+      if (bytes === null) group.unknownByteCount++;
+      else group.repeatBytes += bytes;
+    }
+    if (cache) group.cacheCount++;
+    const request = { offsetMs, durationMs, status, bytes, cache };
+    if (records[i].initiator) request.initiator = records[i].initiator;
+    group.requests.push(request);
+  }
+  return { group, firstStart: first.start, firstIndex: first.index };
+}
+
+/** Find nearby requests that match on the fields actually present in a HAR capture. */
+function analyzeHar(har, { windowMs = 5000 } = {}) {
+  if (!Number.isSafeInteger(windowMs) || windowMs < 0) {
+    throw new RangeError('windowMs must be a nonnegative integer in milliseconds.');
+  }
+  const entries = har?.log?.entries;
+  if (!Array.isArray(entries)) throw new TypeError('Expected a HAR object with a log.entries array.');
+  const byIdentity = new Map();
+  let eligibleRequests = 0;
+  for (let i = 0; i < entries.length; i++) {
+    const row = parseRequest(entries[i], i);
+    if (!row) continue;
+    const { identity, ...record } = row;
+    if (!byIdentity.has(identity)) byIdentity.set(identity, []);
+    byIdentity.get(identity).push(record);
+    eligibleRequests++;
+  }
+
+  const clusters = [];
+  for (const records of byIdentity.values()) {
+    if (records.length < 2) continue;
+    records.sort((a, b) => a.start - b.start || a.index - b.index);
+    let begin = 0;
+    for (let end = 1; end <= records.length; end++) {
+      if (end < records.length && records[end].start - records[end - 1].start <= windowMs) continue;
+      if (end - begin >= 2) clusters.push(summarizeCluster(records, begin, end));
+      begin = end;
+    }
+  }
+  clusters.sort((a, b) => b.group.repeatBytes - a.group.repeatBytes ||
+    b.group.repeatCount - a.group.repeatCount || a.firstStart - b.firstStart || a.firstIndex - b.firstIndex);
+  const result = {
+    windowMs, totalEntries: entries.length, eligibleRequests, skippedEntries: entries.length - eligibleRequests,
+    groups: [], repeatCount: 0, overlapCount: 0, repeatBytes: 0, unknownByteCount: 0,
+  };
+  for (const { group } of clusters) {
+    group.id = 'G' + String(result.groups.length + 1).padStart(2, '0');
+    result.groups.push(group);
+    result.repeatCount += group.repeatCount;
+    result.overlapCount += group.overlapCount;
+    result.repeatBytes += group.repeatBytes;
+    result.unknownByteCount += group.unknownByteCount;
+  }
+  return result;
+}
+
+return { analyzeHar };
+})();
+
+const { demoHar } = (() => {
+// A synthetic storefront page load. No captured traffic is embedded in the demo.
+const pageStart = Date.UTC(2026, 0, 15, 12);
+const origin = 'https://storefront.example';
+
+function scriptFrame(scriptId, file, functionName, line) {
+  return { scriptId, url: `${origin}/src/${file}`, functionName, lineNumber: line - 1, columnNumber: 8 };
+}
+
+const grid = scriptFrame('11', 'product-grid.js', 'loadRecommendations', 48);
+const card = scriptFrame('12', 'product-card.js', 'loadRelatedProducts', 72);
+const cartBadge = scriptFrame('13', 'cart-badge.js', 'updateCartBadge', 26);
+const cartDrawer = scriptFrame('14', 'cart-drawer.js', 'refreshCart', 54);
+const config = scriptFrame('15', 'store-config.js', 'loadConfig', 19);
+
+function entry(path, offset, duration, transferBytes, mimeType, { frame, memoryCache = false } = {}) {
+  const bodyBytes = Math.max(0, transferBytes - 96);
+  const send = memoryCache ? 0 : 1;
+  const receive = memoryCache ? 0 : Math.min(34, Math.floor(duration / 4));
+  return {
+    pageref: 'storefront',
+    startedDateTime: new Date(pageStart + offset).toISOString(),
+    time: duration,
+    ...(frame ? { _initiator: { type: 'script', stack: { callFrames: [frame] } } } : {}),
+    request: {
+      method: 'GET', url: origin + path, httpVersion: 'h2',
+      headers: [{ name: 'accept', value: mimeType }], queryString: [], cookies: [],
+      headersSize: -1, bodySize: 0,
+    },
+    response: {
+      status: 200, statusText: '', httpVersion: 'h2',
+      headers: [{ name: 'content-type', value: mimeType }], cookies: [],
+      content: { size: bodyBytes, mimeType }, redirectURL: '', headersSize: -1,
+      bodySize: memoryCache ? 0 : bodyBytes,
+      _transferSize: memoryCache ? 0 : transferBytes,
+      ...(memoryCache ? { _fromMemoryCache: true } : {}),
+    },
+    cache: {}, timings: { send, wait: duration - send - receive, receive },
+  };
+}
+
+const demoHar = {
+  log: {
+    version: '1.2', creator: { name: 'EchoHAR sample generator', version: '1' },
+    pages: [{
+      id: 'storefront', title: 'Example storefront',
+      startedDateTime: new Date(pageStart).toISOString(),
+      pageTimings: { onContentLoad: 210, onLoad: 710 },
+    }],
+    entries: [
+      entry('/', 0, 130, 7168, 'text/html'),
+      entry('/assets/storefront.css', 45, 52, 4096, 'text/css'),
+      entry('/assets/storefront.js', 50, 105, 28672, 'application/javascript'),
+      entry('/assets/product.svg', 65, 84, 8192, 'image/svg+xml'),
+      entry('/api/config', 160, 45, 1024, 'application/json', { frame: config }),
+      entry('/api/recommendations', 200, 450, 81920, 'application/json', { frame: grid }),
+      entry('/api/cart', 210, 160, 12288, 'application/json', { frame: cartBadge }),
+      entry('/api/recommendations', 225, 330, 81920, 'application/json', { frame: card }),
+      entry('/api/cart', 240, 130, 12288, 'application/json', { frame: cartDrawer }),
+      entry('/api/recommendations', 275, 370, 81920, 'application/json', { frame: card }),
+      entry('/api/cart', 530, 100, 12288, 'application/json', { frame: cartDrawer }),
+      entry('/api/config', 2620, 2, 1024, 'application/json', { frame: config, memoryCache: true }),
+    ],
+  },
+};
+
+return { demoHar };
+})();
+
+const { formatMarkdown } = (() => {
+// Public reports use an allowlist. Future diagnostic fields remain local by default.
+function publicReport(result, { includeEndpoints = false } = {}) {
+  const { windowMs, totalEntries, eligibleRequests, skippedEntries, repeatCount, overlapCount, repeatBytes, unknownByteCount } = result;
+  return {
+    schemaVersion: 1, windowMs, totalEntries, eligibleRequests, skippedEntries,
+    repeatCount, overlapCount, repeatBytes, unknownByteCount,
+    groups: result.groups.map(group => ({
+      id: group.id,
+      method: group.method,
+      ...(includeEndpoints ? { endpoint: group.endpoint } : {}),
+      count: group.count,
+      repeatCount: group.repeatCount,
+      overlapCount: group.overlapCount,
+      repeatBytes: group.repeatBytes,
+      unknownByteCount: group.unknownByteCount,
+      cacheCount: group.cacheCount,
+      spanMs: group.spanMs,
+      requests: group.requests.map(({ offsetMs, durationMs, status, bytes, cache }) => ({
+        offsetMs, durationMs, status, bytes, cache,
+      })),
+    })),
+  };
+}
+
+function escapeCell(value) {
+  return value.replace(/[\r\n\t]/g, ' ').replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/[\\|`*_\[\]()!~]/g, c => '\\' + c);
+}
+
+function formatMarkdown(result, options = {}) {
+  const r = publicReport(result, options);
+  const lines = [
+    '## EchoHAR · Repeated request report',
+    '',
+    `Analyzed ${r.eligibleRequests} eligible requests out of ${r.totalEntries} entries with a ${r.windowMs} ms window.`,
+    '',
+    `**${r.repeatCount} repeats** in ${r.groups.length} groups. ${r.overlapCount} started while an earlier request in the group was still in flight.`,
+    `Known transfer on repeats: **${r.repeatBytes} bytes**. Repeats with unknown transfer size: ${r.unknownByteCount}.`,
+  ];
+  if (r.groups.length) {
+    const show = options.includeEndpoints === true;
+    lines.push('', `| Group | Method | ${show ? 'Endpoint | ' : ''}Requests | Overlapping repeats | Known repeat bytes | Unknown sizes |`,
+      `| --- | --- | ${show ? '--- | ' : ''}---: | ---: | ---: | ---: |`);
+    for (const g of r.groups) {
+      const route = show ? escapeCell(g.endpoint) + ' | ' : '';
+      lines.push(`| ${g.id} | ${g.method} | ${route}${g.count} | ${g.overlapCount} | ${g.repeatBytes} | ${g.unknownByteCount} |`);
+    }
+  }
+  lines.push('', 'Counts describe the capture. Retries, polling and revalidation can be intentional.');
+  return lines.join('\n') + '\n';
+}
+
+return { formatMarkdown };
+})();
+
+
+
+
+;(() => {
+  const get = id => document.getElementById(id);
+  const make = (tag, className, text) => {
+    const element = document.createElement(tag);
+    if (className) element.className = className;
+    if (text !== undefined) element.textContent = text;
+    return element;
+  };
+  const number = new Intl.NumberFormat('en', { maximumFractionDigits: 1 });
+  const size = bytes => {
+    if (bytes == null) return 'Unknown';
+    const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
+    let scaled = bytes;
+    let unit = 0;
+    while (scaled >= 1024 && unit < units.length - 1) {
+      scaled /= 1024;
+      unit++;
+    }
+    return number.format(scaled) + ' ' + units[unit];
+  };
+  const time = ms => ms == null ? 'Unknown' : number.format(ms) + ' ms';
+  const parts = endpoint => {
+    try {
+      const url = new URL(endpoint);
+      return { path: url.pathname, origin: url.origin };
+    } catch {
+      return { path: endpoint, origin: '' };
+    }
+  };
+  const empty = (title, hint) => {
+    const block = make('div', 'empty-state');
+    block.append(make('p', '', title), make('p', '', hint));
+    return block;
+  };
+  const message = text => {
+    get('message').textContent = text;
+    get('message').hidden = !text;
+  };
+
+  let currentHar;
+  let result;
+  let currentId;
+  let filter = 'all';
+  let visibleGroups = 30;
+  let requestPage = 0;
+  let readTicket = 0;
+  let copyTicket = 0;
+  const pageSize = 15;
+  const filters = document.querySelectorAll('[data-filter]');
+
+  function showSummary() {
+    get('source-detail').textContent = number.format(result.totalEntries) + ' entries · ' + number.format(result.eligibleRequests) + ' eligible';
+    get('metric-groups').textContent = number.format(result.groups.length);
+    get('metric-repeats').textContent = number.format(result.repeatCount);
+    get('metric-overlap').textContent = number.format(result.overlapCount);
+    const [value, unit] = size(result.repeatBytes).split(' ');
+    get('metric-bytes').replaceChildren(document.createTextNode(value), make('small', '', unit));
+    get('byte-note').hidden = !result.unknownByteCount;
+    const unknown = result.unknownByteCount;
+    get('byte-note').textContent = 'Transfer total excludes ' + number.format(unknown) + (unknown === 1 ? ' repeat' : ' repeats') + ' with unknown size.';
+  }
+
+  function showGroups() {
+    const matching = filter === 'all' ? result.groups : result.groups.filter(group => group.overlapCount > 0);
+    const displayed = matching.slice(0, visibleGroups);
+    if (!displayed.some(group => group.id === currentId)) {
+      currentId = displayed[0]?.id;
+      requestPage = 0;
+    }
+    filters.forEach(button => button.setAttribute('aria-pressed', String(button.dataset.filter === filter)));
+    const list = get('group-list');
+    list.replaceChildren();
+    for (const group of displayed) {
+      const { path } = parts(group.endpoint);
+      const row = make('button', 'group-row');
+      row.type = 'button';
+      row.dataset.group = group.id;
+      row.title = group.method + ' ' + group.endpoint + ' (' + group.id + ')';
+      row.setAttribute('aria-label', row.title + ', ' + group.count + ' requests');
+      row.setAttribute('aria-pressed', String(group.id === currentId));
+      const first = make('span', 'group-first');
+      first.append(make('span', 'method', group.method), make('span', 'group-path', path));
+      const meta = make('span', 'group-meta');
+      const count = number.format(group.count) + ' requests';
+      meta.append(make('span', '', count), make('span', '', size(group.repeatBytes) + (group.unknownByteCount ? ' + unknown' : '')));
+      row.append(first, meta);
+      row.addEventListener('click', () => {
+        currentId = group.id;
+        requestPage = 0;
+        list.querySelectorAll('.group-row').forEach(button => button.setAttribute('aria-pressed', String(button === row)));
+        showInspector(group);
+      });
+      list.append(row);
+    }
+    if (!displayed.length) {
+      list.append(filter === 'all'
+        ? empty('No repeated requests', 'Try a wider repeat window or inspect another capture.')
+        : empty('No overlapping groups', 'Select All groups to inspect sequential repeats.'));
+    }
+    get('more-groups').hidden = displayed.length >= matching.length;
+    showInspector(displayed.find(group => group.id === currentId));
+  }
+
+  function showInspector(group) {
+    const inspector = get('inspector');
+    get('group-id').textContent = group?.id ?? '';
+    if (!group) {
+      inspector.replaceChildren(empty('No group selected', 'Request timing and transfer details appear here when a group matches.'));
+      return;
+    }
+    const { path, origin } = parts(group.endpoint);
+    const body = make('div', 'detail-body');
+    const title = make('div', 'endpoint-heading');
+    title.append(make('span', 'method', group.method), make('h3', '', path));
+    body.append(title, make('p', 'detail-host', origin));
+    const plot = make('div', 'plot');
+    plot.setAttribute('aria-hidden', 'true');
+    const head = make('div', 'plot-head');
+    const legend = make('div', 'legend');
+    for (const label of ['Request', 'Overlap']) {
+      const key = make('span');
+      key.append(make('i'), document.createTextNode(label));
+      legend.append(key);
+    }
+    head.append(make('span', 'plot-title', 'Time from first request'), legend);
+    plot.append(head);
+    const tableWrap = make('div', 'table-wrap');
+    const table = make('table', 'request-table');
+    table.setAttribute('aria-label', 'Requests in group ' + group.id);
+    const headers = make('tr');
+    const columns = ['Request', 'Start', 'Duration', 'HTTP', 'Transfer'];
+    const hasSource = group.requests.some(request => Boolean(request.initiator));
+    if (hasSource) {
+      table.classList.add('has-source');
+      columns.push('Called from');
+    }
+    for (const label of columns) {
+      const th = make('th', '', label);
+      th.scope = 'col';
+      if (label === 'Called from') th.className = 'source-heading';
+      headers.append(th);
+    }
+    const thead = make('thead');
+    thead.append(headers);
+    const rows = make('tbody');
+    table.append(thead, rows);
+    tableWrap.append(table);
+    const limit = Math.max(1, group.requests.reduce((stop, request) => Math.max(stop, request.offsetMs + (request.durationMs ?? 0)), 0));
+    const firstIndex = requestPage * pageSize;
+    const lastIndex = Math.min(group.requests.length, firstIndex + pageSize);
+    let previousEnd = -1;
+    for (let index = 0; index < lastIndex; index++) {
+      const request = group.requests[index];
+      const overlapping = request.offsetMs < previousEnd;
+      previousEnd = Math.max(previousEnd, request.offsetMs + (request.durationMs ?? 0));
+      if (index < firstIndex) continue;
+      const label = '#' + (index + 1);
+      const plotRow = make('div', 'plot-row');
+      const track = make('div', 'track');
+      const bar = make('i', 'bar' + (overlapping ? ' is-overlap' : '') + (request.durationMs == null ? ' unknown' : ''));
+      bar.style.left = 'min(' + (100 * request.offsetMs / limit) + '%, calc(100% - 3px))';
+      if (request.durationMs != null) bar.style.width = (100 * request.durationMs / limit) + '%';
+      track.append(bar);
+      plotRow.append(make('span', 'plot-index', label), track);
+      plot.append(plotRow);
+      const row = make('tr');
+      const req = make('td', '', label);
+      if (overlapping) req.append(make('span', 'sr-only', ' overlapping'));
+      const transfer = make('td', '', size(request.bytes));
+      if (request.cache) transfer.append(make('span', 'cached', request.status === 304 ? 'revalidated' : 'cached'));
+      row.append(req, make('td', '', time(request.offsetMs)), make('td', '', time(request.durationMs)), make('td', '', request.status ?? 'Unknown'), transfer);
+      if (hasSource) {
+        const source = request.initiator;
+        const cell = make('td', 'call-site');
+        if (source) {
+          const name = source.slice(source.lastIndexOf('/') + 1) || source;
+          const location = /^(.*?)(:\d+(?::\d+)?)$/.exec(name);
+          const filename = make('span', 'source-name');
+          filename.append(make('span', 'script-file', location ? location[1] : name));
+          if (location) filename.append(make('span', 'script-line', location[2]));
+          filename.title = source;
+          cell.append(make('span', 'mobile-source-label', 'Called from '), filename);
+        } else {
+          cell.textContent = '—';
+          cell.classList.add('missing-source');
+        }
+        row.append(cell);
+      }
+      rows.append(row);
+    }
+    const axis = make('div', 'axis');
+    axis.append(make('span', '', '0 ms'), make('span', '', time(limit)));
+    plot.append(axis);
+    body.append(plot, tableWrap);
+    if (group.requests.length > pageSize) {
+      const pagination = make('div', 'pagination');
+      for (const [label, delta, disabled] of [['Previous', -1, firstIndex === 0], ['Next', 1, lastIndex === group.requests.length]]) {
+        const button = make('button', 'more-button', label);
+        button.type = 'button';
+        button.disabled = disabled;
+        button.addEventListener('click', () => {
+          requestPage += delta;
+          showInspector(group);
+          inspector.querySelector('.pagination button:not(:disabled)')?.focus();
+        });
+        pagination.append(button);
+      }
+      pagination.append(make('span', '', (firstIndex + 1) + '–' + lastIndex + ' of ' + group.requests.length));
+      body.append(pagination);
+    }
+    inspector.replaceChildren(body);
+  }
+
+  function useCapture(har, name, isDemo) {
+    const next = analyzeHar(har, { windowMs: Number(get('window-select').value) });
+    currentHar = har;
+    result = next;
+    currentId = undefined;
+    visibleGroups = 30;
+    requestPage = 0;
+    filter = 'all';
+    get('capture-name').textContent = name;
+    get('load-demo').hidden = isDemo;
+    get('copy-label').textContent = 'Copy report';
+    copyTicket++;
+    message('');
+    showSummary();
+    showGroups();
+  }
+
+  function useDemo() {
+    readTicket++;
+    useCapture(typeof demoHar === 'function' ? demoHar() : demoHar, 'Demo capture', true);
+  }
+
+  async function readFile(file) {
+    if (!file) return;
+    const ticket = ++readTicket;
+    message('Reading ' + file.name + '…');
+    try {
+      const raw = await file.text();
+      if (ticket !== readTicket) return;
+      const har = JSON.parse(raw.replace(/^\uFEFF/, ''));
+      useCapture(har, file.name, false);
+    } catch {
+      if (ticket === readTicket) message('Could not open this file. Choose a JSON HAR with a log.entries array. The previous capture is still shown.');
+    }
+  }
+
+  get('open-file').addEventListener('click', () => get('file-input').click());
+  get('file-input').addEventListener('change', event => {
+    readFile(event.target.files[0]);
+    event.target.value = '';
+  });
+  get('load-demo').addEventListener('click', useDemo);
+  get('window-select').addEventListener('change', () => {
+    result = analyzeHar(currentHar, { windowMs: Number(get('window-select').value) });
+    currentId = undefined;
+    requestPage = 0;
+    visibleGroups = 30;
+    copyTicket++;
+    get('copy-label').textContent = 'Copy report';
+    showSummary();
+    showGroups();
+  });
+  filters.forEach(button => button.addEventListener('click', () => {
+    filter = button.dataset.filter;
+    visibleGroups = 30;
+    showGroups();
+  }));
+  get('more-groups').addEventListener('click', () => {
+    visibleGroups += 30;
+    showGroups();
+  });
+  get('copy-report').addEventListener('click', async () => {
+    const report = formatMarkdown(result);
+    const ticket = ++copyTicket;
+    let copied = false;
+    try {
+      await navigator.clipboard.writeText(report);
+      copied = true;
+    } catch {
+      const field = make('textarea');
+      field.value = report;
+      field.className = 'clipboard-field';
+      document.body.append(field);
+      field.select();
+      try { copied = document.execCommand('copy'); } catch { /* Report failure below. */ }
+      field.remove();
+      get('copy-report').focus();
+    }
+    if (ticket !== copyTicket) return;
+    if (copied) {
+      message('');
+      get('copy-label').textContent = 'Copied!';
+      window.setTimeout(() => {
+        if (ticket === copyTicket) get('copy-label').textContent = 'Copy report';
+      }, 2200);
+    } else {
+      message('The browser blocked clipboard access. Select and copy the report below.');
+      const field = make('textarea', 'manual-copy');
+      field.readOnly = true;
+      field.value = report;
+      field.setAttribute('aria-label', 'Markdown report');
+      get('message').append(field);
+      field.select();
+    }
+  });
+
+  let dragDepth = 0;
+  const isFiles = event => Array.from(event.dataTransfer?.types ?? []).includes('Files');
+  window.addEventListener('dragenter', event => {
+    if (!isFiles(event)) return;
+    event.preventDefault();
+    dragDepth++;
+    get('drop-overlay').hidden = false;
+  });
+  window.addEventListener('dragover', event => {
+    if (!isFiles(event)) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = 'copy';
+  });
+  window.addEventListener('dragleave', () => {
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (!dragDepth) get('drop-overlay').hidden = true;
+  });
+  window.addEventListener('drop', event => {
+    if (!isFiles(event)) return;
+    event.preventDefault();
+    dragDepth = 0;
+    get('drop-overlay').hidden = true;
+    if (event.dataTransfer.files.length === 1) readFile(event.dataTransfer.files[0]);
+    else message('Drop one HAR file at a time.');
+  });
+  useDemo();
+})();
+
+</script>
+</body>
+</html>

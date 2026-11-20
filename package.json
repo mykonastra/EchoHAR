@@ -1,0 +1,15 @@
+{
+  "name": "echohar",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Find repeated and overlapping requests in a browser HAR capture, entirely offline.",
+  "license": "MIT",
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "bin": { "echohar": "./bin/echohar.mjs" },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "test": "node --test",
+    "demo": "node bin/echohar.mjs --demo"
+  }
+}

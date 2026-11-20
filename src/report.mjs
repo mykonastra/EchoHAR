@@ -1,0 +1,52 @@
+// Public reports use an allowlist. Future diagnostic fields remain local by default.
+export function publicReport(result, { includeEndpoints = false } = {}) {
+  const { windowMs, totalEntries, eligibleRequests, skippedEntries, repeatCount, overlapCount, repeatBytes, unknownByteCount } = result;
+  return {
+    schemaVersion: 1, windowMs, totalEntries, eligibleRequests, skippedEntries,
+    repeatCount, overlapCount, repeatBytes, unknownByteCount,
+    groups: result.groups.map(group => ({
+      id: group.id,
+      method: group.method,
+      ...(includeEndpoints ? { endpoint: group.endpoint } : {}),
+      count: group.count,
+      repeatCount: group.repeatCount,
+      overlapCount: group.overlapCount,
+      repeatBytes: group.repeatBytes,
+      unknownByteCount: group.unknownByteCount,
+      cacheCount: group.cacheCount,
+      spanMs: group.spanMs,
+      requests: group.requests.map(({ offsetMs, durationMs, status, bytes, cache }) => ({
+        offsetMs, durationMs, status, bytes, cache,
+      })),
+    })),
+  };
+}
+
+function escapeCell(value) {
+  return value.replace(/[\r\n\t]/g, ' ').replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/[\\|`*_\[\]()!~]/g, c => '\\' + c);
+}
+
+export function formatMarkdown(result, options = {}) {
+  const r = publicReport(result, options);
+  const lines = [
+    '## EchoHAR · Repeated request report',
+    '',
+    `Analyzed ${r.eligibleRequests} eligible requests out of ${r.totalEntries} entries with a ${r.windowMs} ms window.`,
+    '',
+    `**${r.repeatCount} repeats** in ${r.groups.length} groups. ${r.overlapCount} started while an earlier request in the group was still in flight.`,
+    `Known transfer on repeats: **${r.repeatBytes} bytes**. Repeats with unknown transfer size: ${r.unknownByteCount}.`,
+  ];
+  if (r.groups.length) {
+    const show = options.includeEndpoints === true;
+    lines.push('', `| Group | Method | ${show ? 'Endpoint | ' : ''}Requests | Overlapping repeats | Known repeat bytes | Unknown sizes |`,
+      `| --- | --- | ${show ? '--- | ' : ''}---: | ---: | ---: | ---: |`);
+    for (const g of r.groups) {
+      const route = show ? escapeCell(g.endpoint) + ' | ' : '';
+      lines.push(`| ${g.id} | ${g.method} | ${route}${g.count} | ${g.overlapCount} | ${g.repeatBytes} | ${g.unknownByteCount} |`);
+    }
+  }
+  lines.push('', 'Counts describe the capture. Retries, polling and revalidation can be intentional.');
+  return lines.join('\n') + '\n';
+}
