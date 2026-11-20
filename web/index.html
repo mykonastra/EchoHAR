@@ -13,6 +13,10 @@
   <header class="masthead">
     <div class="shell masthead-inner">
       <div class="wordmark"><span class="echo-mark" aria-hidden="true"><i></i><i></i><i></i></span>Echo<span class="wordmark-tail">HAR</span></div>
+      <nav class="mode-nav" aria-label="Analysis mode">
+        <button type="button" id="mode-inspect" aria-controls="inspect-view" aria-pressed="true">Inspect</button>
+        <button type="button" id="mode-compare" aria-controls="compare-view" aria-pressed="false">Compare</button>
+      </nav>
       <span class="local-tag"><span aria-hidden="true"></span> Runs locally</span>
     </div>
   </header>
@@ -20,7 +24,7 @@
     <section class="intro" aria-labelledby="page-title">
       <div>
         <h1 id="page-title">Request inspector</h1>
-        <p>Find repeated requests in a browser network capture.</p>
+        <p id="page-description">Find repeated requests in a browser network capture.</p>
       </div>
       <div class="actions">
         <button id="copy-report" class="button quiet" type="button" title="Copy a Markdown report with anonymous group IDs">
@@ -35,6 +39,7 @@
       </div>
     </section>
     <div id="message" role="status" aria-live="polite" hidden></div>
+    <div id="inspect-view">
     <section class="capture-panel" aria-label="Capture summary">
       <div class="capture-toolbar">
         <div class="source-info">
@@ -73,7 +78,51 @@
         <div id="inspector"></div>
       </section>
     </div>
-    <footer class="page-foot"><span>Drop a HAR anywhere to inspect it.</span><span>Shared reports omit URLs and filenames.</span></footer>
+    </div>
+    <div id="compare-view" hidden>
+      <section class="capture-panel compare-captures" aria-label="Captures to compare">
+        <div class="capture-toolbar">
+          <div class="source-info">
+            <span id="pair-title" class="capture-name">Demo pair</span>
+            <span id="pair-coverage" class="source-detail"></span>
+            <button id="pair-demo" class="text-button" type="button" hidden>Load demo pair</button>
+          </div>
+          <label for="pair-window" class="window-label">Repeat window
+            <select id="pair-window">
+              <option value="1000">1 second</option>
+              <option value="5000" selected>5 seconds</option>
+              <option value="10000">10 seconds</option>
+            </select>
+          </label>
+        </div>
+        <div class="pair-slots">
+          <div class="pair-slot" data-side="before">
+            <div class="slot-info">
+              <h2>Before</h2><span id="before-name" class="slot-name"></span>
+              <span id="before-info" class="slot-detail"></span>
+            </div>
+            <button id="open-before" class="slot-open" type="button">Open before HAR</button>
+            <input id="before-input" type="file" accept=".har,.json,application/json" hidden>
+          </div>
+          <div class="pair-slot" data-side="after">
+            <div class="slot-info">
+              <h2>After</h2><span id="after-name" class="slot-name"></span>
+              <span id="after-info" class="slot-detail"></span>
+            </div>
+            <button id="open-after" class="slot-open" type="button">Open after HAR</button>
+            <input id="after-input" type="file" accept=".har,.json,application/json" hidden>
+          </div>
+        </div>
+        <dl class="metrics compare-metrics" id="pair-metrics" aria-label="Capture totals, before to after"></dl>
+      </section>
+      <section class="panel changes-panel" aria-labelledby="changes-title">
+        <div class="panel-heading"><h2 id="changes-title">Changes by route</h2><span id="changes-summary"></span></div>
+        <div id="route-changes"></div>
+        <button type="button" class="more-button" id="more-routes" hidden>Show more routes</button>
+        <p id="coverage-note" class="coverage-note" hidden></p>
+      </section>
+    </div>
+    <footer class="page-foot"><span id="drop-hint">Drop a HAR anywhere to inspect it.</span><span>Shared reports omit URLs and filenames.</span></footer>
   </main>
   <div id="drop-overlay" hidden><div>Drop a HAR to inspect</div></div>
   <script type="module" src="./app.mjs"></script>

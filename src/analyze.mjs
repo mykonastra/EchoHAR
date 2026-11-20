@@ -132,7 +132,15 @@ export function analyzeHar(har, { windowMs = 5000 } = {}) {
   }
 
   const clusters = [];
+  // Keep singleton routes visible when comparing captures. A missing route and a
+  // route that ran exactly once carry different evidence about a proposed fix.
+  const routeCoverage = new Map();
   for (const records of byIdentity.values()) {
+    const { method, endpoint } = records[0];
+    const key = method + ' ' + endpoint;
+    const route = routeCoverage.get(key);
+    if (route) route.count += records.length;
+    else routeCoverage.set(key, { method, endpoint, count: records.length });
     if (records.length < 2) continue;
     records.sort((a, b) => a.start - b.start || a.index - b.index);
     let begin = 0;
@@ -146,7 +154,8 @@ export function analyzeHar(har, { windowMs = 5000 } = {}) {
     b.group.repeatCount - a.group.repeatCount || a.firstStart - b.firstStart || a.firstIndex - b.firstIndex);
   const result = {
     windowMs, totalEntries: entries.length, eligibleRequests, skippedEntries: entries.length - eligibleRequests,
-    groups: [], repeatCount: 0, overlapCount: 0, repeatBytes: 0, unknownByteCount: 0,
+    routes: [...routeCoverage.values()], groups: [],
+    repeatCount: 0, overlapCount: 0, repeatBytes: 0, unknownByteCount: 0,
   };
   for (const { group } of clusters) {
     group.id = 'G' + String(result.groups.length + 1).padStart(2, '0');

@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <link rel="icon" href="data:,">
+  <title>EchoHAR storefront demo</title>
+  <style>
+    :root { font-family: "Instrument Sans", system-ui, sans-serif; }
+    body { max-width: 36rem; margin: clamp(2rem, 10vw, 7rem) auto; padding: 0 1.25rem; }
+    h1 { font-size: clamp(2rem, 6vw, 3.2rem); margin: 0; letter-spacing: -.05em; }
+    p, label { line-height: 1.55; }
+    form { margin: 1.5rem 0; }
+    label { display: block; font-weight: 600; margin-bottom: .35rem; }
+    select, button { padding: .65rem .8rem; font: inherit; border: 1px solid #8c85a7; border-radius: .4rem; }
+    button { background: #543e87; color: white; cursor: pointer; }
+    button:disabled { cursor: progress; }
+    article { border-block: 1px solid #b9b4c5; padding: 1.2rem 0; }
+    h2 { margin: 0; }
+    #details { margin: .5rem 0 0; }
+  </style>
+  <script src="/storefront.js" defer></script>
+</head>
+<body>
+  <main>
+    <h1>Storefront demo</h1>
+    <p>Three product widgets need the same record. Open the Network panel, choose how the widgets fetch it and load the product once.</p>
+    <form id="controls">
+      <label for="mode">Request handling</label>
+      <select id="mode">
+        <option value="before">Before · each widget fetches</option>
+        <option value="after">After · share one pending request</option>
+      </select>
+      <button id="load" type="submit">Load product</button>
+    </form>
+    <div id="status" role="status"></div>
+    <article id="product" aria-label="Product details" hidden>
+      <h2 id="title"></h2>
+      <p id="details"><span id="price"></span> · <span id="availability"></span></p>
+    </article>
+  </main>
+</body>
+</html>

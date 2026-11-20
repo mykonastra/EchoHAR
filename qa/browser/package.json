@@ -1,0 +1,10 @@
+{
+  "name": "echohar-browser-check",
+  "private": true,
+  "scripts": {
+    "check": "node run.mjs"
+  },
+  "devDependencies": {
+    "playwright-core": "1.65.1"
+  }
+}

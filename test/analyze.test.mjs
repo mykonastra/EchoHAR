@@ -20,6 +20,7 @@ test('totals report only repeats, known wire bytes and confirmed overlap', () =>
     hit(99, { time: -1, bytes: -1 }), hit(100, { bytes: 40, status: 304 })]);
   assert.deepEqual(result, {
     windowMs: 5000, totalEntries: 4, eligibleRequests: 4, skippedEntries: 0,
+    routes: [{ method: 'GET', endpoint: 'https://api.example.test/feed', count: 4 }],
     groups: [{
       id: 'G01', method: 'GET', endpoint: 'https://api.example.test/feed', count: 4, repeatCount: 3,
       overlapCount: 2, repeatBytes: 40, unknownByteCount: 1, cacheCount: 1, spanMs: 100,

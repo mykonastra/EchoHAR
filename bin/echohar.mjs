@@ -1,27 +1,33 @@
 #!/usr/bin/env node
 import { readFile } from 'node:fs/promises';
 import { analyzeHar } from '../src/analyze.mjs';
-import { demoHar } from '../src/demo.mjs';
+import { demoHar, fixedDemoHar } from '../src/demo.mjs';
 import { formatMarkdown, publicReport } from '../src/report.mjs';
+import { compareResults, formatComparisonMarkdown, publicComparison } from '../src/compare.mjs';
 
 const help = `EchoHAR — find repeated requests in a browser capture
 
   echohar <capture.har> [options]
   echohar --demo [options]
   echohar - [options]             Read a HAR from standard input
+  echohar --compare <before.har> <after.har> [options]
+  echohar --compare --demo [options]
 
   --window-ms N         Maximum gap between starts in a group (default 5000)
   --format markdown|json
                         Output format (default markdown)
   --include-endpoints   Include host and path in the output; review before sharing
   --fail-on-overlap     Exit 1 if any repeated request overlaps a prior request
+  --fail-on-regression  Compare two captures. Exit 1 if repeats or overlaps rise on
+                        a shared route; exit 3 for inconclusive route coverage
   -h, --help            Print usage
 
-Exit codes: 0 success, 1 overlap gate triggered, 2 usage or input error.
+Exit codes: 0 success, 1 gate triggered, 2 usage or input error, 3 inconclusive gate.
 `;
 
 function parseArgs(args) {
-  const opts = { windowMs: 5000, format: 'markdown', includeEndpoints: false, gate: false };
+  const opts = { windowMs: 5000, format: 'markdown', includeEndpoints: false,
+    compare: false, failOnOverlap: false, failOnRegression: false };
   const sources = [];
   let positional = false;
   for (let i = 0; i < args.length; i++) {
@@ -31,7 +37,9 @@ function parseArgs(args) {
     else if (arg === '-h' || arg === '--help') opts.help = true;
     else if (arg === '--demo') sources.push({ demo: true });
     else if (arg === '--include-endpoints') opts.includeEndpoints = true;
-    else if (arg === '--fail-on-overlap') opts.gate = true;
+    else if (arg === '--compare') opts.compare = true;
+    else if (arg === '--fail-on-overlap') opts.failOnOverlap = true;
+    else if (arg === '--fail-on-regression') opts.failOnRegression = true;
     else if (arg === '--format') {
       opts.format = args[++i];
       if (!['markdown', 'json'].includes(opts.format)) throw Error('Use --format markdown or --format json.');
@@ -44,12 +52,21 @@ function parseArgs(args) {
     } else if (arg === '-' || !arg.startsWith('-')) sources.push({ path: arg });
     else throw Error('Unknown option. Run echohar --help for usage.');
   }
-  if (!opts.help && sources.length !== 1) throw Error('Choose one HAR file, standard input (-), or --demo.');
-  return { ...opts, source: sources[0] };
+  if (opts.help) return opts;
+  if (!opts.compare) {
+    if (opts.failOnRegression) throw Error('--fail-on-regression requires --compare.');
+    if (sources.length !== 1) throw Error('Choose one HAR file, standard input (-), or --demo.');
+  } else {
+    if (opts.failOnOverlap) throw Error('Use --fail-on-regression to gate a comparison.');
+    if (sources.length === 1 && sources[0].demo) sources.push({ demo: 'after' });
+    else if (sources.length !== 2 || sources.some(s => s.demo)) throw Error('Choose two HAR files in before/after order, or --compare --demo.');
+    if (sources.every(s => s.path === '-')) throw Error('Only one capture can be read from standard input.');
+  }
+  return { ...opts, sources };
 }
 
 async function loadHar(source) {
-  if (source.demo) return demoHar;
+  if (source.demo) return source.demo === 'after' ? fixedDemoHar : demoHar;
   let raw;
   if (source.path === '-') {
     const chunks = [];
@@ -69,16 +86,41 @@ async function loadHar(source) {
   }
 }
 
+async function compareCaptures(opts) {
+  const [before, after] = await Promise.all(opts.sources.map(async (source, index) => {
+    try {
+      return analyzeHar(await loadHar(source), opts);
+    } catch (error) {
+      throw Error((index ? 'After' : 'Before') + ' capture: ' + error.message);
+    }
+  }));
+  const comparison = compareResults(before, after);
+  const output = opts.format === 'json'
+    ? JSON.stringify(publicComparison(comparison, opts), null, 2) + '\n'
+    : formatComparisonMarkdown(comparison, opts);
+  process.stdout.write(output);
+  if (!opts.failOnRegression) return;
+  const { counts, coverage } = comparison;
+  if (counts.increased || counts.mixed) {
+    process.stderr.write('echohar: repeats or overlaps increased on a shared route.\n');
+    process.exitCode = 1;
+  } else if (!coverage.sharedRoutes || counts.baselineOnly || counts.candidateOnly) {
+    process.stderr.write('echohar: inconclusive coverage. Record the same action on both sides.\n');
+    process.exitCode = 3;
+  }
+}
+
 try {
   const opts = parseArgs(process.argv.slice(2));
   if (opts.help) process.stdout.write(help);
+  else if (opts.compare) await compareCaptures(opts);
   else {
-    const result = analyzeHar(await loadHar(opts.source), { windowMs: opts.windowMs });
+    const result = analyzeHar(await loadHar(opts.sources[0]), opts);
     const output = opts.format === 'json'
       ? JSON.stringify(publicReport(result, opts), null, 2) + '\n'
       : formatMarkdown(result, opts);
     process.stdout.write(output);
-    if (opts.gate && result.overlapCount > 0) process.exitCode = 1;
+    if (opts.failOnOverlap && result.overlapCount > 0) process.exitCode = 1;
   }
 } catch (error) {
   process.stderr.write(`echohar: ${error.message}\n`);

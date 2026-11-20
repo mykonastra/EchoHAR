@@ -17,3 +17,16 @@ jobs:
       - run: npm run build
       - run: git diff --exit-code -- index.html
       - run: node bin/echohar.mjs examples/storefront.har --format json
+      - run: node bin/echohar.mjs --compare examples/storefront.har examples/storefront.after.har --fail-on-regression >> "$GITHUB_STEP_SUMMARY"
+  browser:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci
+        working-directory: qa/browser
+      - run: npx --no-install playwright-core install --with-deps chromium
+        working-directory: qa/browser
+      - run: node qa/browser/run.mjs

@@ -62,3 +62,15 @@ export const demoHar = {
     ],
   },
 };
+
+// The same action after two callers reuse the in-flight recommendations request.
+// Cart refreshes and the cached config read are deliberately left in the example.
+export const fixedDemoHar = {
+  log: {
+    ...demoHar.log,
+    entries: demoHar.log.entries.filter(entry => !(
+      entry.request.url.endsWith('/api/recommendations') &&
+      entry._initiator?.stack.callFrames[0] === card
+    )),
+  },
+};
