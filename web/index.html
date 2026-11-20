@@ -47,14 +47,18 @@
           <span class="source-detail" id="source-detail"></span>
           <button type="button" class="text-button" id="load-demo" hidden>Load demo</button>
         </div>
-        <label for="window-select" class="window-label">Repeat window
-          <select id="window-select">
-            <option value="1000">1 second</option>
-            <option value="5000" selected>5 seconds</option>
-            <option value="10000">10 seconds</option>
-          </select>
-        </label>
+        <div class="capture-settings">
+          <label for="window-select" class="window-label">Repeat window
+            <select id="window-select">
+              <option value="1000">1 second</option>
+              <option value="5000" selected>5 seconds</option>
+              <option value="10000">10 seconds</option>
+            </select>
+          </label>
+          <label class="trace-option"><input type="checkbox" id="inspect-ignore-traceparent" aria-describedby="trace-note">Ignore traceparent</label>
+        </div>
       </div>
+      <p id="trace-note" class="matching-note" role="status" hidden></p>
       <dl class="metrics">
         <div title="Clusters of matching GET or HEAD requests"><dt>Repeat groups</dt><dd id="metric-groups">—</dd></div>
         <div title="Every request after the first in a group"><dt>Repeated requests</dt><dd id="metric-repeats">—</dd></div>
@@ -87,14 +91,18 @@
             <span id="pair-coverage" class="source-detail"></span>
             <button id="pair-demo" class="text-button" type="button" hidden>Load demo pair</button>
           </div>
-          <label for="pair-window" class="window-label">Repeat window
-            <select id="pair-window">
-              <option value="1000">1 second</option>
-              <option value="5000" selected>5 seconds</option>
-              <option value="10000">10 seconds</option>
-            </select>
-          </label>
+          <div class="capture-settings">
+            <label for="pair-window" class="window-label">Repeat window
+              <select id="pair-window">
+                <option value="1000">1 second</option>
+                <option value="5000" selected>5 seconds</option>
+                <option value="10000">10 seconds</option>
+              </select>
+            </label>
+            <label class="trace-option"><input type="checkbox" id="compare-ignore-traceparent" aria-describedby="pair-trace-note">Ignore traceparent</label>
+          </div>
         </div>
+        <p id="pair-trace-note" class="matching-note" role="status" hidden></p>
         <div class="pair-slots">
           <div class="pair-slot" data-side="before">
             <div class="slot-info">

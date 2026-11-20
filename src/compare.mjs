@@ -1,5 +1,7 @@
+import { sameResourceCoverage } from './analyze.mjs';
+
 // Repeats are detected inside each capture before matching aggregate route metrics.
-const stateOrder = ['increased', 'mixed', 'candidate-only', 'reduced', 'baseline-only', 'unchanged'];
+const stateOrder = ['increased', 'mixed', 'coverage-changed', 'candidate-only', 'reduced', 'baseline-only', 'unchanged'];
 
 function routeKey(method, endpoint) {
   return method + ' ' + endpoint;
@@ -35,15 +37,19 @@ function classify(repeats, overlaps) {
   return 'mixed';
 }
 
-function captureTotals({ eligibleRequests, repeatCount, overlapCount, repeatBytes, unknownByteCount }) {
-  return { eligibleRequests, repeatCount, overlapCount, repeatBytes, unknownByteCount };
+function captureTotals({ eligibleRequests, repeatCount, overlapCount, repeatBytes, unknownByteCount, traceSplit, ignoreTraceparent }) {
+  return { eligibleRequests, repeatCount, overlapCount, repeatBytes, unknownByteCount,
+    ...(traceSplit ? { traceSplit: true } : {}), ...(ignoreTraceparent ? { ignoreTraceparent: true } : {}) };
 }
 
 export function compareResults(before, after) {
   if (before.windowMs !== after.windowMs) throw new RangeError('Both captures must use the same repeat window.');
+  if (Boolean(before.ignoreTraceparent) !== Boolean(after.ignoreTraceparent)) {
+    throw new RangeError('Both captures must use the same traceparent matching setting.');
+  }
   const baseline = indexRoutes(before);
   const candidate = indexRoutes(after);
-  const counts = { reduced: 0, increased: 0, mixed: 0, unchanged: 0, baselineOnly: 0, candidateOnly: 0 };
+  const counts = { reduced: 0, increased: 0, mixed: 0, unchanged: 0, baselineOnly: 0, candidateOnly: 0, coverageChanged: 0 };
   const coverage = { beforeRoutes: baseline.size, afterRoutes: candidate.size, sharedRoutes: 0 };
   const rows = [];
   for (const key of new Set([...baseline.keys(), ...candidate.keys()])) {
@@ -53,18 +59,19 @@ export function compareResults(before, after) {
     const left = initial?.metrics ?? measurements();
     const right = current?.metrics ?? measurements();
     if (!left.repeatCount && !right.repeatCount) continue;
-    const shared = Boolean(initial && current);
-    const repeatDelta = shared ? right.repeatCount - left.repeatCount : null;
-    const overlapDelta = shared ? right.overlapCount - left.overlapCount : null;
-    const byteDelta = shared && left.unknownByteCount === 0 && right.unknownByteCount === 0
+    const { method, endpoint } = initial ?? current;
+    const comparable = initial && current && sameResourceCoverage(before, after, method, endpoint);
+    const repeatDelta = comparable ? right.repeatCount - left.repeatCount : null;
+    const overlapDelta = comparable ? right.overlapCount - left.overlapCount : null;
+    const byteDelta = comparable && left.unknownByteCount === 0 && right.unknownByteCount === 0
       ? right.repeatBytes - left.repeatBytes : null;
     let state;
     if (!initial) state = 'candidate-only';
     else if (!current) state = 'baseline-only';
+    else if (!comparable) state = 'coverage-changed';
     else state = classify(repeatDelta, overlapDelta);
-    const { method, endpoint } = initial ?? current;
     rows.push({ id: '', method, endpoint, state, before: left, after: right, repeatDelta, overlapDelta, byteDelta });
-    const countKey = state === 'candidate-only' ? 'candidateOnly' : state === 'baseline-only' ? 'baselineOnly' : state;
+    const countKey = { 'candidate-only': 'candidateOnly', 'baseline-only': 'baselineOnly', 'coverage-changed': 'coverageChanged' }[state] ?? state;
     counts[countKey]++;
   }
   rows.sort((a, b) => {
@@ -85,14 +92,14 @@ function publicMeasures({ requests, repeatCount, overlapCount, repeatBytes, unkn
 }
 
 export function publicComparison(comparison, { includeEndpoints = false } = {}) {
-  const { reduced, increased, mixed, unchanged, baselineOnly, candidateOnly } = comparison.counts;
+  const { reduced, increased, mixed, unchanged, baselineOnly, candidateOnly, coverageChanged } = comparison.counts;
   const { beforeRoutes, afterRoutes, sharedRoutes } = comparison.coverage;
   return {
     schemaVersion: 1,
     windowMs: comparison.windowMs,
     before: captureTotals(comparison.before),
     after: captureTotals(comparison.after),
-    counts: { reduced, increased, mixed, unchanged, baselineOnly, candidateOnly },
+    counts: { reduced, increased, mixed, unchanged, baselineOnly, candidateOnly, coverageChanged },
     coverage: { beforeRoutes, afterRoutes, sharedRoutes },
     rows: comparison.rows.map(row => ({
       id: row.id, method: row.method, state: row.state,
@@ -120,6 +127,11 @@ export function formatComparisonMarkdown(comparison, options = {}) {
   for (const [label, snapshot] of [['Baseline', before], ['Candidate', after]]) {
     lines.push(`| ${label} | ${snapshot.eligibleRequests} | ${snapshot.repeatCount} | ${snapshot.overlapCount} | ${snapshot.repeatBytes} | ${snapshot.unknownByteCount} |`);
   }
+  if (before.ignoreTraceparent) {
+    lines.push('', 'Matching ignored the traceparent request header except when protected by response Vary.');
+  } else if (before.traceSplit || after.traceSplit) {
+    lines.push('', 'Strict matching separated nearby calls whose only recorded request difference was traceparent. Review the calls, then rerun with --ignore-traceparent to compare them without that header.');
+  }
   if (rows.length) {
     const show = options.includeEndpoints === true;
     lines.push('', `| Route | Method | ${show ? 'Endpoint | ' : ''}Result | Requests (before → after) | Repeat Δ | Overlap Δ | Repeat bytes Δ |`,
@@ -130,8 +142,10 @@ export function formatComparisonMarkdown(comparison, options = {}) {
       lines.push(`| ${row.id} | ${row.method} | ${endpoint}${row.state} | ${row.before.requests} → ${row.after.requests} | ${signed(row.repeatDelta)} | ${signed(row.overlapDelta)} | ${signed(row.byteDelta)} |`);
     }
   } else {
-    lines.push('', 'Neither capture contains repeated requests in this window.');
+    lines.push('', before.traceSplit || after.traceSplit
+      ? 'No repeat groups matched the strict header settings in this window.'
+      : 'Neither capture contains repeated requests in this window.');
   }
-  lines.push('', 'Routes combine calls with the same method, origin and path. Compare captures of the same user action. A one-sided route has no comparable observation. Byte deltas require known sizes for every repeat on both sides.');
+  lines.push('', 'Routes combine calls with the same method, origin and path. Compare captures of the same user action. Deltas require the same set of full URLs and matching successful-response coverage (HTTP 2xx or 304) for those URLs. Byte deltas also require a known transfer size for every repeat.');
   return lines.join('\n') + '\n';
 }

@@ -1,6 +1,6 @@
 {
   "name": "echohar",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "private": true,
   "description": "Find overlapping HTTP requests and check a fix against a second browser capture, entirely offline.",
   "license": "MIT",

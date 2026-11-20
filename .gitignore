@@ -3,3 +3,7 @@ node_modules/
 *.har
 !examples/storefront.har
 !examples/storefront.after.har
+!examples/refine-7132/v4-plain.har
+!examples/refine-7132/v5-plain.har
+!examples/refine-7132/v4-traced.har
+!examples/refine-7132/v5-traced.har

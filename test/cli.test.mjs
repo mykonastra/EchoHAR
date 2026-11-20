@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, rmdirSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { demoHar, fixedDemoHar } from '../src/demo.mjs';
 
@@ -10,6 +12,23 @@ const sample = fileURLToPath(new URL('../examples/storefront.har', import.meta.u
 const afterSample = fileURLToPath(new URL('../examples/storefront.after.har', import.meta.url));
 const run = (args, input) => spawnSync(process.execPath, [cli, ...args], { input, encoding: 'utf8' });
 const emptyHar = '{"log":{"entries":[]}}';
+
+test('recorded Refine 4.58.0 and 5.0.6 captures exercise strict and trace-aware gates', () => {
+  for (const [kind, options, expected] of [
+    ['plain', [], 1], ['traced', [], 3], ['traced', ['--ignore-traceparent'], 1],
+  ]) {
+    const files = ['v4', 'v5'].map(version => fileURLToPath(
+      new URL('../examples/refine-7132/' + version + '-' + kind + '.har', import.meta.url)));
+    const r = run(['--compare', ...files, ...options, '--fail-on-regression', '--format', 'json']);
+    assert.equal(r.status, expected, r.stderr);
+    const comparison = JSON.parse(r.stdout);
+    assert.equal(comparison.before.eligibleRequests, 1);
+    assert.equal(comparison.after.eligibleRequests, 2);
+    if (expected === 1) assert.equal(comparison.rows[0].overlapDelta, 1);
+    else assert.equal(comparison.after.traceSplit, true);
+    assert.doesNotMatch(r.stdout, /127\.0\.0\.1|\/api\/posts/);
+  }
+});
 
 test('the standalone sample matches the browser demo and the CLI reports its known totals', () => {
   assert.deepEqual(JSON.parse(readFileSync(sample, 'utf8')), demoHar);
@@ -119,5 +138,80 @@ test('comparison CLI reports invalid side and rejects ambiguous sources', () => 
   for (const args of [['--compare', sample], ['--compare', '-', '-'], ['--compare', '--demo', sample],
     [sample, '--fail-on-regression'], ['--compare', '--demo', '--fail-on-overlap']]) {
     assert.equal(run(args).status, 2);
+  }
+});
+
+function tracedCapture(count, { lang = 'en', trace = false, status = 200 } = {}) {
+  const entries = Array.from({ length: count }, (_, index) => {
+    const span = (index + 1).toString(16).padStart(16, '0');
+    const value = '00-' + 'c'.repeat(32) + '-' + span + '-01';
+    return {
+      startedDateTime: new Date(Date.UTC(2026, 0, 1) + index * 10).toISOString(), time: 100,
+      request: { method: 'GET', url: 'https://private.example/account?lang=' + lang,
+        headers: trace ? [{ name: 'traceparent', value }] : [] },
+      response: { status, _transferSize: 90 },
+    };
+  });
+  return JSON.stringify({ log: { entries } });
+}
+
+function temporaryBaseline(t, content) {
+  const dir = mkdtempSync(join(tmpdir(), 'echohar-cli-'));
+  const path = join(dir, 'baseline.har');
+  t.after(() => { rmSync(path, { force: true }); rmdirSync(dir); });
+  writeFileSync(path, content);
+  return path;
+}
+
+test('traceparent split is inconclusive until the operator selects trace-insensitive matching', t => {
+  const traced = tracedCapture(3, { trace: true });
+  const baseline = temporaryBaseline(t, tracedCapture(1));
+  for (const args of [['-', '--fail-on-overlap'], ['--compare', baseline, '-', '--fail-on-regression']]) {
+    const strict = run([...args, '--format', 'json'], traced);
+    assert.equal(strict.status, 3, strict.stderr);
+    const strictData = JSON.parse(strict.stdout);
+    assert.equal((strictData.after ?? strictData).traceSplit, true);
+    const review = run([...args, '--ignore-traceparent', '--format', 'json'], traced);
+    assert.equal(review.status, 1, review.stderr);
+    const reviewedData = JSON.parse(review.stdout);
+    const stats = reviewedData.after ?? reviewedData;
+    assert.equal(stats.overlapCount, 2);
+    assert.equal(stats.ignoreTraceparent, true);
+    assert.doesNotMatch(strict.stdout + review.stdout, /private\.example|account\?|cccccccccccccccc/);
+  }
+  for (const args of [['-'], ['--compare', baseline, '-']]) {
+    const ungated = run(args, traced);
+    assert.equal(ungated.status, 0);
+    assert.match(ungated.stdout, /--ignore-traceparent/);
+    assert.doesNotMatch(ungated.stdout, /private\.example|account\?|cccccccccccccccc/);
+  }
+});
+
+test('different query resource or loss of a successful response cannot pass the comparison gate', t => {
+  const baseline = temporaryBaseline(t, tracedCapture(3));
+  const args = ['--compare', baseline, '-', '--format', 'json', '--fail-on-regression'];
+  for (const candidate of [tracedCapture(1, { lang: 'fr' }), tracedCapture(1, { status: 500 })]) {
+    const check = run(args, candidate);
+    assert.equal(check.status, 3, check.stderr);
+    const result = JSON.parse(check.stdout);
+    assert.equal(result.counts.coverageChanged, 1);
+    assert.deepEqual(result.rows.map(r => [r.state, r.repeatDelta, r.overlapDelta, r.byteDelta]),
+      [['coverage-changed', null, null, null]]);
+    assert.doesNotMatch(check.stdout + check.stderr, /private\.example|account|lang=|baseline\.har/);
+  }
+});
+
+test('a confirmed overlap or regression takes precedence over trace ambiguity on another route', t => {
+  const extraRoute = count => JSON.parse(tracedCapture(count, { trace: true })).log.entries.map(entry =>
+    ({ ...entry, request: { ...entry.request, url: 'https://private.example/another' } }));
+  const input = count => JSON.stringify({ log: { entries: [
+    ...JSON.parse(tracedCapture(count)).log.entries, ...extraRoute(count),
+  ] } });
+  const before = temporaryBaseline(t, input(1));
+  for (const args of [['--fail-on-overlap', '-'], ['--compare', before, '-', '--fail-on-regression']]) {
+    const result = run([...args, '--format', 'json'], input(2));
+    assert.equal(result.status, 1, result.stderr);
+    const data = JSON.parse(result.stdout);
+    assert.equal((data.after ?? data).traceSplit, true);
   }
 });

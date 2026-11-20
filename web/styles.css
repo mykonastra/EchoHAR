@@ -53,6 +53,10 @@ h1 { font-size: clamp(34px, 4.2vw, 54px); font-weight: 650; line-height: 1.05; l
 .capture-name { padding: 4px 9px; border-radius: 5px; color: #564080; background: var(--light-plum); font-size: 13px; font-weight: 650; overflow-wrap: anywhere; }
 .source-detail, .window-label { font-size: 13px; color: var(--muted); }
 .window-label { display: inline-flex; align-items: center; gap: 8px; }
+.capture-settings { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
+.trace-option { display: inline-flex; align-items: center; gap: 6px; min-height: 30px; color: var(--muted); font-size: 13px; cursor: pointer; }
+.trace-option input { width: 15px; height: 15px; margin: 0; accent-color: var(--plum); cursor: pointer; }
+.matching-note { padding: 10px clamp(14px, 2vw, 25px); border-bottom: 1px solid var(--line); background: var(--light-plum); color: #4e3c6a; font-size: 13px; line-height: 1.5; }
 select { border: 1px solid #d4d1df; border-radius: 5px; background: white; padding: 5px 7px; color: var(--ink); cursor: pointer; }
 .text-button { border: 0; padding: 4px 0; color: var(--plum); background: none; text-decoration: underline; font-size: 13px; }
 .metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); padding: 19px 0 21px; }
@@ -152,6 +156,11 @@ h2 { font-size: 19px; font-weight: 650; letter-spacing: -.035em; }
 .compare-metrics .transition { flex-wrap: wrap; column-gap: .32em; color: #fff; }
 .compare-metrics .old-value { color: var(--lilac); }
 .compare-metrics .transition-arrow { color: #b4acc6; }
+.observations { display: inline-grid; gap: 3px; font-variant-numeric: tabular-nums; }
+.observations > span { display: flex; align-items: baseline; gap: .5em; }
+.observations small { color: var(--muted); min-width: 3.2em; font: 12px/1.4 "Segoe UI", sans-serif; letter-spacing: 0; }
+.compare-metrics .observations { font-size: .75em; letter-spacing: -.03em; }
+.compare-metrics .observations small { color: #d8d2e4; margin: 0; }
 .changes-panel { margin-top: 19px; }
 .changes-panel .panel-heading { flex-wrap: wrap; }
 #changes-summary { color: var(--muted); font-size: 13px; }

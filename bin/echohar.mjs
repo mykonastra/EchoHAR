@@ -17,9 +17,11 @@ const help = `EchoHAR — find repeated requests in a browser capture
   --format markdown|json
                         Output format (default markdown)
   --include-endpoints   Include host and path in the output; review before sharing
-  --fail-on-overlap     Exit 1 if any repeated request overlaps a prior request
-  --fail-on-regression  Compare two captures. Exit 1 if repeats or overlaps rise on
-                        a shared route; exit 3 for inconclusive route coverage
+  --ignore-traceparent  Ignore traceparent when matching unless a response varies on it
+  --fail-on-overlap     Exit 1 for a confirmed overlap, 3 if traceparent may hide repeats
+  --fail-on-regression  With --compare, exit 1 if comparable repeats or overlaps rise.
+                        Exit 3 if no route is shared, a repeat-bearing route lacks
+                        comparable coverage, or traceparent may hide repeats
   -h, --help            Print usage
 
 Exit codes: 0 success, 1 gate triggered, 2 usage or input error, 3 inconclusive gate.
@@ -27,7 +29,7 @@ Exit codes: 0 success, 1 gate triggered, 2 usage or input error, 3 inconclusive 
 
 function parseArgs(args) {
   const opts = { windowMs: 5000, format: 'markdown', includeEndpoints: false,
-    compare: false, failOnOverlap: false, failOnRegression: false };
+    compare: false, failOnOverlap: false, failOnRegression: false, ignoreTraceparent: false };
   const sources = [];
   let positional = false;
   for (let i = 0; i < args.length; i++) {
@@ -37,6 +39,7 @@ function parseArgs(args) {
     else if (arg === '-h' || arg === '--help') opts.help = true;
     else if (arg === '--demo') sources.push({ demo: true });
     else if (arg === '--include-endpoints') opts.includeEndpoints = true;
+    else if (arg === '--ignore-traceparent') opts.ignoreTraceparent = true;
     else if (arg === '--compare') opts.compare = true;
     else if (arg === '--fail-on-overlap') opts.failOnOverlap = true;
     else if (arg === '--fail-on-regression') opts.failOnRegression = true;
@@ -104,10 +107,17 @@ async function compareCaptures(opts) {
   if (counts.increased || counts.mixed) {
     process.stderr.write('echohar: repeats or overlaps increased on a shared route.\n');
     process.exitCode = 1;
-  } else if (!coverage.sharedRoutes || counts.baselineOnly || counts.candidateOnly) {
+  } else if (before.traceSplit || after.traceSplit) {
+    traceInconclusive();
+  } else if (!coverage.sharedRoutes || counts.baselineOnly || counts.candidateOnly || counts.coverageChanged) {
     process.stderr.write('echohar: inconclusive coverage. Record the same action on both sides.\n');
     process.exitCode = 3;
   }
+}
+
+function traceInconclusive() {
+  process.stderr.write('echohar: strict header matching left the check inconclusive. See the report.\n');
+  process.exitCode = 3;
 }
 
 try {
@@ -120,7 +130,10 @@ try {
       ? JSON.stringify(publicReport(result, opts), null, 2) + '\n'
       : formatMarkdown(result, opts);
     process.stdout.write(output);
-    if (opts.failOnOverlap && result.overlapCount > 0) process.exitCode = 1;
+    if (opts.failOnOverlap) {
+      if (result.overlapCount > 0) process.exitCode = 1;
+      else if (result.traceSplit) traceInconclusive();
+    }
   }
 } catch (error) {
   process.stderr.write(`echohar: ${error.message}\n`);

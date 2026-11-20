@@ -64,6 +64,10 @@ h1 { font-size: clamp(34px, 4.2vw, 54px); font-weight: 650; line-height: 1.05; l
 .capture-name { padding: 4px 9px; border-radius: 5px; color: #564080; background: var(--light-plum); font-size: 13px; font-weight: 650; overflow-wrap: anywhere; }
 .source-detail, .window-label { font-size: 13px; color: var(--muted); }
 .window-label { display: inline-flex; align-items: center; gap: 8px; }
+.capture-settings { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
+.trace-option { display: inline-flex; align-items: center; gap: 6px; min-height: 30px; color: var(--muted); font-size: 13px; cursor: pointer; }
+.trace-option input { width: 15px; height: 15px; margin: 0; accent-color: var(--plum); cursor: pointer; }
+.matching-note { padding: 10px clamp(14px, 2vw, 25px); border-bottom: 1px solid var(--line); background: var(--light-plum); color: #4e3c6a; font-size: 13px; line-height: 1.5; }
 select { border: 1px solid #d4d1df; border-radius: 5px; background: white; padding: 5px 7px; color: var(--ink); cursor: pointer; }
 .text-button { border: 0; padding: 4px 0; color: var(--plum); background: none; text-decoration: underline; font-size: 13px; }
 .metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); padding: 19px 0 21px; }
@@ -163,6 +167,11 @@ h2 { font-size: 19px; font-weight: 650; letter-spacing: -.035em; }
 .compare-metrics .transition { flex-wrap: wrap; column-gap: .32em; color: #fff; }
 .compare-metrics .old-value { color: var(--lilac); }
 .compare-metrics .transition-arrow { color: #b4acc6; }
+.observations { display: inline-grid; gap: 3px; font-variant-numeric: tabular-nums; }
+.observations > span { display: flex; align-items: baseline; gap: .5em; }
+.observations small { color: var(--muted); min-width: 3.2em; font: 12px/1.4 "Segoe UI", sans-serif; letter-spacing: 0; }
+.compare-metrics .observations { font-size: .75em; letter-spacing: -.03em; }
+.compare-metrics .observations small { color: #d8d2e4; margin: 0; }
 .changes-panel { margin-top: 19px; }
 .changes-panel .panel-heading { flex-wrap: wrap; }
 #changes-summary { color: var(--muted); font-size: 13px; }
@@ -274,14 +283,18 @@ h2 { font-size: 19px; font-weight: 650; letter-spacing: -.035em; }
           <span class="source-detail" id="source-detail"></span>
           <button type="button" class="text-button" id="load-demo" hidden>Load demo</button>
         </div>
-        <label for="window-select" class="window-label">Repeat window
-          <select id="window-select">
-            <option value="1000">1 second</option>
-            <option value="5000" selected>5 seconds</option>
-            <option value="10000">10 seconds</option>
-          </select>
-        </label>
+        <div class="capture-settings">
+          <label for="window-select" class="window-label">Repeat window
+            <select id="window-select">
+              <option value="1000">1 second</option>
+              <option value="5000" selected>5 seconds</option>
+              <option value="10000">10 seconds</option>
+            </select>
+          </label>
+          <label class="trace-option"><input type="checkbox" id="inspect-ignore-traceparent" aria-describedby="trace-note">Ignore traceparent</label>
+        </div>
       </div>
+      <p id="trace-note" class="matching-note" role="status" hidden></p>
       <dl class="metrics">
         <div title="Clusters of matching GET or HEAD requests"><dt>Repeat groups</dt><dd id="metric-groups">—</dd></div>
         <div title="Every request after the first in a group"><dt>Repeated requests</dt><dd id="metric-repeats">—</dd></div>
@@ -314,14 +327,18 @@ h2 { font-size: 19px; font-weight: 650; letter-spacing: -.035em; }
             <span id="pair-coverage" class="source-detail"></span>
             <button id="pair-demo" class="text-button" type="button" hidden>Load demo pair</button>
           </div>
-          <label for="pair-window" class="window-label">Repeat window
-            <select id="pair-window">
-              <option value="1000">1 second</option>
-              <option value="5000" selected>5 seconds</option>
-              <option value="10000">10 seconds</option>
-            </select>
-          </label>
+          <div class="capture-settings">
+            <label for="pair-window" class="window-label">Repeat window
+              <select id="pair-window">
+                <option value="1000">1 second</option>
+                <option value="5000" selected>5 seconds</option>
+                <option value="10000">10 seconds</option>
+              </select>
+            </label>
+            <label class="trace-option"><input type="checkbox" id="compare-ignore-traceparent" aria-describedby="pair-trace-note">Ignore traceparent</label>
+          </div>
         </div>
+        <p id="pair-trace-note" class="matching-note" role="status" hidden></p>
         <div class="pair-slots">
           <div class="pair-slot" data-side="before">
             <div class="slot-info">
@@ -353,8 +370,22 @@ h2 { font-size: 19px; font-weight: 650; letter-spacing: -.035em; }
   </main>
   <div id="drop-overlay" hidden><div>Drop a HAR to inspect</div></div>
   <script type="module">
-const { analyzeHar } = (() => {
+const { analyzeHar, sameResourceCoverage } = (() => {
 const timestampPattern = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:?\d\d)$/i;
+// Full URLs can contain credentials and query values. Only expose equality to callers.
+const captureResources = new WeakMap();
+
+function sameResourceCoverage(before, after, method, endpoint) {
+  const key = method + ' ' + endpoint;
+  const initial = captureResources.get(before)?.get(key);
+  const current = captureResources.get(after)?.get(key);
+  if (!initial || !current) throw new TypeError('Expected original analysis results with shared resource coverage.');
+  if (initial.size !== current.size) return false;
+  for (const [url, hadSuccess] of initial) {
+    if (current.get(url) !== hadSuccess) return false;
+  }
+  return true;
+}
 
 function pairsForIdentity(items, headers) {
   if (items === undefined) return undefined;
@@ -399,6 +430,18 @@ function initiatorLocation(initiator) {
   return initiator?.type === 'parser' ? sourceLocation(initiator) : undefined;
 }
 
+function variesOnTraceparent(headers) {
+  if (headers === undefined) return false;
+  // Invalid Vary metadata cannot establish that dropping the header is safe.
+  if (!Array.isArray(headers)) return true;
+  return headers.some(header => {
+    if (typeof header?.name !== 'string') return true;
+    if (header.name.toLowerCase() !== 'vary') return false;
+    return typeof header.value !== 'string' ||
+      header.value.split(',').some(field => ['traceparent', '*'].includes(field.trim().toLowerCase()));
+  });
+}
+
 function parseRequest(entry, index) {
   const request = entry?.request;
   if (request?.method !== 'GET' && request?.method !== 'HEAD') return null;
@@ -427,8 +470,15 @@ function parseRequest(entry, index) {
   const status = response?.status;
   const bytes = response?._transferSize;
   const cacheFlag = entry._fromCache ?? response?._fromCache;
+  const key = fields => JSON.stringify([entry.pageref, request.method, url.href, fields, cookies]);
+  const identity = key(headers);
+  let traceIdentity = identity;
+  const protectedVary = variesOnTraceparent(response?.headers);
+  const hasTrace = headers?.some(([name]) => name === 'traceparent');
+  if (protectedVary) traceIdentity = 'vary ' + identity;
+  else if (hasTrace) traceIdentity = key(headers.filter(([name]) => name !== 'traceparent'));
   return {
-    identity: JSON.stringify([entry.pageref, request.method, url.href, headers, cookies]),
+    identity, traceIdentity, relaxedTrace: hasTrace && !protectedVary, url: url.href,
     method: request.method,
     endpoint: url.origin + url.pathname,
     initiator: initiatorLocation(entry._initiator),
@@ -441,6 +491,28 @@ function parseRequest(entry, index) {
       response?._fromDiskCache === true || response?._fromMemoryCache === true ||
       entry._fromDiskCache === true || entry._fromMemoryCache === true,
   };
+}
+
+// A strict capture is ambiguous when a trace header is the sole difference
+// between otherwise matching calls inside the user's selected time window.
+function hasTraceSplit(byIdentity, traceCandidates, windowMs) {
+  if (!traceCandidates.size) return false;
+  const candidates = new Map();
+  for (const records of byIdentity.values()) {
+    for (const record of records) {
+      if (!traceCandidates.has(record.traceIdentity)) continue;
+      if (!candidates.has(record.traceIdentity)) candidates.set(record.traceIdentity, []);
+      candidates.get(record.traceIdentity).push(record);
+    }
+  }
+  for (const records of candidates.values()) {
+    records.sort((a, b) => a.start - b.start || a.index - b.index);
+    for (let i = 1; i < records.length; i++) {
+      if (records[i].identity !== records[i - 1].identity &&
+          records[i].start - records[i - 1].start <= windowMs) return true;
+    }
+  }
+  return false;
 }
 
 function summarizeCluster(records, begin, end) {
@@ -470,20 +542,28 @@ function summarizeCluster(records, begin, end) {
 }
 
 /** Find nearby requests that match on the fields actually present in a HAR capture. */
-function analyzeHar(har, { windowMs = 5000 } = {}) {
+function analyzeHar(har, { windowMs = 5000, ignoreTraceparent = false } = {}) {
   if (!Number.isSafeInteger(windowMs) || windowMs < 0) {
     throw new RangeError('windowMs must be a nonnegative integer in milliseconds.');
   }
   const entries = har?.log?.entries;
   if (!Array.isArray(entries)) throw new TypeError('Expected a HAR object with a log.entries array.');
   const byIdentity = new Map();
+  const resources = new Map();
+  const traceCandidates = new Set();
   let eligibleRequests = 0;
   for (let i = 0; i < entries.length; i++) {
     const row = parseRequest(entries[i], i);
     if (!row) continue;
-    const { identity, ...record } = row;
+    const identity = ignoreTraceparent ? row.traceIdentity : row.identity;
     if (!byIdentity.has(identity)) byIdentity.set(identity, []);
-    byIdentity.get(identity).push(record);
+    byIdentity.get(identity).push(row);
+    if (!ignoreTraceparent && row.relaxedTrace) traceCandidates.add(row.traceIdentity);
+    const key = row.method + ' ' + row.endpoint;
+    if (!resources.has(key)) resources.set(key, new Map());
+    const urls = resources.get(key);
+    const successful = (row.status >= 200 && row.status < 300) || row.status === 304;
+    urls.set(row.url, successful || urls.get(row.url) === true);
     eligibleRequests++;
   }
 
@@ -510,9 +590,12 @@ function analyzeHar(har, { windowMs = 5000 } = {}) {
     b.group.repeatCount - a.group.repeatCount || a.firstStart - b.firstStart || a.firstIndex - b.firstIndex);
   const result = {
     windowMs, totalEntries: entries.length, eligibleRequests, skippedEntries: entries.length - eligibleRequests,
+    ...(ignoreTraceparent ? { ignoreTraceparent: true } : {}),
+    ...(hasTraceSplit(byIdentity, traceCandidates, windowMs) ? { traceSplit: true } : {}),
     routes: [...routeCoverage.values()], groups: [],
     repeatCount: 0, overlapCount: 0, repeatBytes: 0, unknownByteCount: 0,
   };
+  captureResources.set(result, resources);
   for (const { group } of clusters) {
     group.id = 'G' + String(result.groups.length + 1).padStart(2, '0');
     result.groups.push(group);
@@ -524,7 +607,7 @@ function analyzeHar(har, { windowMs = 5000 } = {}) {
   return result;
 }
 
-return { analyzeHar };
+return { analyzeHar, sameResourceCoverage };
 })();
 
 const { demoHar, fixedDemoHar } = (() => {
@@ -614,6 +697,7 @@ function publicReport(result, { includeEndpoints = false } = {}) {
   const { windowMs, totalEntries, eligibleRequests, skippedEntries, repeatCount, overlapCount, repeatBytes, unknownByteCount } = result;
   return {
     schemaVersion: 1, windowMs, totalEntries, eligibleRequests, skippedEntries,
+    ignoreTraceparent: result.ignoreTraceparent === true, traceSplit: result.traceSplit === true,
     repeatCount, overlapCount, repeatBytes, unknownByteCount,
     groups: result.groups.map(group => ({
       id: group.id,
@@ -649,6 +733,10 @@ function formatMarkdown(result, options = {}) {
     `**${r.repeatCount} repeats** in ${r.groups.length} groups. ${r.overlapCount} started while an earlier request in the group was still in flight.`,
     `Known transfer on repeats: **${r.repeatBytes} bytes**. Repeats with unknown transfer size: ${r.unknownByteCount}.`,
   ];
+  if (r.ignoreTraceparent) lines.push('', 'Matching ignored traceparent unless the response declared it in Vary or declared Vary: *.');
+  if (r.traceSplit) {
+    lines.push('', 'Traceparent values split otherwise matching requests within the repeat window. Run again with `--ignore-traceparent` to inspect them together.');
+  }
   if (r.groups.length) {
     const show = options.includeEndpoints === true;
     lines.push('', `| Group | Method | ${show ? 'Endpoint | ' : ''}Requests | Overlapping repeats | Known repeat bytes | Unknown sizes |`,
@@ -666,8 +754,10 @@ return { formatMarkdown };
 })();
 
 const { compareResults, formatComparisonMarkdown } = (() => {
+
+
 // Repeats are detected inside each capture before matching aggregate route metrics.
-const stateOrder = ['increased', 'mixed', 'candidate-only', 'reduced', 'baseline-only', 'unchanged'];
+const stateOrder = ['increased', 'mixed', 'coverage-changed', 'candidate-only', 'reduced', 'baseline-only', 'unchanged'];
 
 function routeKey(method, endpoint) {
   return method + ' ' + endpoint;
@@ -703,15 +793,19 @@ function classify(repeats, overlaps) {
   return 'mixed';
 }
 
-function captureTotals({ eligibleRequests, repeatCount, overlapCount, repeatBytes, unknownByteCount }) {
-  return { eligibleRequests, repeatCount, overlapCount, repeatBytes, unknownByteCount };
+function captureTotals({ eligibleRequests, repeatCount, overlapCount, repeatBytes, unknownByteCount, traceSplit, ignoreTraceparent }) {
+  return { eligibleRequests, repeatCount, overlapCount, repeatBytes, unknownByteCount,
+    ...(traceSplit ? { traceSplit: true } : {}), ...(ignoreTraceparent ? { ignoreTraceparent: true } : {}) };
 }
 
 function compareResults(before, after) {
   if (before.windowMs !== after.windowMs) throw new RangeError('Both captures must use the same repeat window.');
+  if (Boolean(before.ignoreTraceparent) !== Boolean(after.ignoreTraceparent)) {
+    throw new RangeError('Both captures must use the same traceparent matching setting.');
+  }
   const baseline = indexRoutes(before);
   const candidate = indexRoutes(after);
-  const counts = { reduced: 0, increased: 0, mixed: 0, unchanged: 0, baselineOnly: 0, candidateOnly: 0 };
+  const counts = { reduced: 0, increased: 0, mixed: 0, unchanged: 0, baselineOnly: 0, candidateOnly: 0, coverageChanged: 0 };
   const coverage = { beforeRoutes: baseline.size, afterRoutes: candidate.size, sharedRoutes: 0 };
   const rows = [];
   for (const key of new Set([...baseline.keys(), ...candidate.keys()])) {
@@ -721,18 +815,19 @@ function compareResults(before, after) {
     const left = initial?.metrics ?? measurements();
     const right = current?.metrics ?? measurements();
     if (!left.repeatCount && !right.repeatCount) continue;
-    const shared = Boolean(initial && current);
-    const repeatDelta = shared ? right.repeatCount - left.repeatCount : null;
-    const overlapDelta = shared ? right.overlapCount - left.overlapCount : null;
-    const byteDelta = shared && left.unknownByteCount === 0 && right.unknownByteCount === 0
+    const { method, endpoint } = initial ?? current;
+    const comparable = initial && current && sameResourceCoverage(before, after, method, endpoint);
+    const repeatDelta = comparable ? right.repeatCount - left.repeatCount : null;
+    const overlapDelta = comparable ? right.overlapCount - left.overlapCount : null;
+    const byteDelta = comparable && left.unknownByteCount === 0 && right.unknownByteCount === 0
       ? right.repeatBytes - left.repeatBytes : null;
     let state;
     if (!initial) state = 'candidate-only';
     else if (!current) state = 'baseline-only';
+    else if (!comparable) state = 'coverage-changed';
     else state = classify(repeatDelta, overlapDelta);
-    const { method, endpoint } = initial ?? current;
     rows.push({ id: '', method, endpoint, state, before: left, after: right, repeatDelta, overlapDelta, byteDelta });
-    const countKey = state === 'candidate-only' ? 'candidateOnly' : state === 'baseline-only' ? 'baselineOnly' : state;
+    const countKey = { 'candidate-only': 'candidateOnly', 'baseline-only': 'baselineOnly', 'coverage-changed': 'coverageChanged' }[state] ?? state;
     counts[countKey]++;
   }
   rows.sort((a, b) => {
@@ -753,14 +848,14 @@ function publicMeasures({ requests, repeatCount, overlapCount, repeatBytes, unkn
 }
 
 function publicComparison(comparison, { includeEndpoints = false } = {}) {
-  const { reduced, increased, mixed, unchanged, baselineOnly, candidateOnly } = comparison.counts;
+  const { reduced, increased, mixed, unchanged, baselineOnly, candidateOnly, coverageChanged } = comparison.counts;
   const { beforeRoutes, afterRoutes, sharedRoutes } = comparison.coverage;
   return {
     schemaVersion: 1,
     windowMs: comparison.windowMs,
     before: captureTotals(comparison.before),
     after: captureTotals(comparison.after),
-    counts: { reduced, increased, mixed, unchanged, baselineOnly, candidateOnly },
+    counts: { reduced, increased, mixed, unchanged, baselineOnly, candidateOnly, coverageChanged },
     coverage: { beforeRoutes, afterRoutes, sharedRoutes },
     rows: comparison.rows.map(row => ({
       id: row.id, method: row.method, state: row.state,
@@ -788,6 +883,11 @@ function formatComparisonMarkdown(comparison, options = {}) {
   for (const [label, snapshot] of [['Baseline', before], ['Candidate', after]]) {
     lines.push(`| ${label} | ${snapshot.eligibleRequests} | ${snapshot.repeatCount} | ${snapshot.overlapCount} | ${snapshot.repeatBytes} | ${snapshot.unknownByteCount} |`);
   }
+  if (before.ignoreTraceparent) {
+    lines.push('', 'Matching ignored the traceparent request header except when protected by response Vary.');
+  } else if (before.traceSplit || after.traceSplit) {
+    lines.push('', 'Strict matching separated nearby calls whose only recorded request difference was traceparent. Review the calls, then rerun with --ignore-traceparent to compare them without that header.');
+  }
   if (rows.length) {
     const show = options.includeEndpoints === true;
     lines.push('', `| Route | Method | ${show ? 'Endpoint | ' : ''}Result | Requests (before → after) | Repeat Δ | Overlap Δ | Repeat bytes Δ |`,
@@ -798,9 +898,11 @@ function formatComparisonMarkdown(comparison, options = {}) {
       lines.push(`| ${row.id} | ${row.method} | ${endpoint}${row.state} | ${row.before.requests} → ${row.after.requests} | ${signed(row.repeatDelta)} | ${signed(row.overlapDelta)} | ${signed(row.byteDelta)} |`);
     }
   } else {
-    lines.push('', 'Neither capture contains repeated requests in this window.');
+    lines.push('', before.traceSplit || after.traceSplit
+      ? 'No repeat groups matched the strict header settings in this window.'
+      : 'Neither capture contains repeated requests in this window.');
   }
-  lines.push('', 'Routes combine calls with the same method, origin and path. Compare captures of the same user action. A one-sided route has no comparable observation. Byte deltas require known sizes for every repeat on both sides.');
+  lines.push('', 'Routes combine calls with the same method, origin and path. Compare captures of the same user action. Deltas require the same set of full URLs and matching successful-response coverage (HTTP 2xx or 304) for those URLs. Byte deltas also require a known transfer size for every repeat.');
   return lines.join('\n') + '\n';
 }
 
@@ -869,7 +971,22 @@ return { compareResults, formatComparisonMarkdown };
   const pageSize = 15;
   const filters = document.querySelectorAll('[data-filter]');
 
+  function showTraceNote(note, ignored, split) {
+    note.hidden = !ignored && !split;
+    note.textContent = ignored
+      ? 'Matching ignores eligible traceparent differences. Responses that vary by traceparent still use strict matching.'
+      : split ? 'Trace headers separate otherwise matching calls. Enable Ignore traceparent to recheck potential repeats.' : '';
+  }
+
+  function inspectResult(har) {
+    return analyzeHar(har, {
+      windowMs: Number(get('window-select').value),
+      ignoreTraceparent: get('inspect-ignore-traceparent').checked,
+    });
+  }
+
   function showSummary() {
+    showTraceNote(get('trace-note'), get('inspect-ignore-traceparent').checked, result.traceSplit);
     get('source-detail').textContent = number.format(result.totalEntries) + ' entries · ' + number.format(result.eligibleRequests) + ' eligible';
     get('metric-groups').textContent = number.format(result.groups.length);
     get('metric-repeats').textContent = number.format(result.repeatCount);
@@ -1033,7 +1150,7 @@ return { compareResults, formatComparisonMarkdown };
   }
 
   function useCapture(har, name, isDemo) {
-    const next = analyzeHar(har, { windowMs: Number(get('window-select').value) });
+    const next = inspectResult(har);
     currentHar = har;
     prefillBefore = !isDemo;
     result = next;
@@ -1075,6 +1192,16 @@ return { compareResults, formatComparisonMarkdown };
     return line;
   }
 
+  function observations(before, after) {
+    const block = make('span', 'observations');
+    for (const [label, value] of [['Before', before], ['After', after]]) {
+      const line = make('span');
+      line.append(make('small', '', label + ' '), document.createTextNode(value));
+      block.append(line);
+    }
+    return block;
+  }
+
   function transferTotal(stats) {
     if (!stats.unknownByteCount) return size(stats.repeatBytes);
     return stats.repeatBytes ? '≥ ' + size(stats.repeatBytes) : 'Unknown';
@@ -1082,9 +1209,9 @@ return { compareResults, formatComparisonMarkdown };
 
   const stateLabels = {
     reduced: 'Reduced', increased: 'Increased', mixed: 'Mixed', unchanged: 'Unchanged',
-    'baseline-only': 'Before only', 'candidate-only': 'After only',
+    'baseline-only': 'Before only', 'candidate-only': 'After only', 'coverage-changed': 'Coverage changed',
   };
-  const stateCountKeys = { 'baseline-only': 'baselineOnly', 'candidate-only': 'candidateOnly' };
+  const stateCountKeys = { 'baseline-only': 'baselineOnly', 'candidate-only': 'candidateOnly', 'coverage-changed': 'coverageChanged' };
   const routeColumns = [
     ['Eligible calls', stats => number.format(stats.requests)],
     ['Repeats', stats => number.format(stats.repeatCount)],
@@ -1097,11 +1224,15 @@ return { compareResults, formatComparisonMarkdown };
     get('more-routes').hidden = !comparison || visibleRoutes >= comparison.rows.length;
     const coverage = comparison?.coverage;
     const unmatched = coverage && (coverage.sharedRoutes === 0 || coverage.sharedRoutes < Math.max(coverage.beforeRoutes, coverage.afterRoutes));
+    const changed = comparison?.counts.coverageChanged;
     const note = get('coverage-note');
-    note.hidden = !unmatched;
+    note.hidden = !unmatched && !changed;
     note.textContent = coverage?.sharedRoutes === 0
       ? 'Inconclusive comparison. The two captures share no eligible routes. Record the same interaction in both runs.'
-      : 'Coverage differs. A route observed in one capture has no comparable change.';
+      : [
+        changed && 'Coverage changed on a shared route. The requested resources or their successful responses differ between recordings. Read the counts for each capture separately.',
+        unmatched && 'Some routes were observed in only one capture.',
+      ].filter(Boolean).join(' ');
     get('pair-coverage').textContent = coverage ? coverage.sharedRoutes + ' shared routes · ' + coverage.beforeRoutes + ' before · ' + coverage.afterRoutes + ' after' : '';
     get('changes-summary').textContent = comparison ? Object.entries(stateLabels).flatMap(([state, label]) => {
       const count = comparison.counts[stateCountKeys[state] || state];
@@ -1143,7 +1274,8 @@ return { compareResults, formatComparisonMarkdown };
         const cell = make('td', 'route-value');
         const before = route.before?.requests ? format(route.before) : '—';
         const after = route.after?.requests ? format(route.after) : '—';
-        cell.append(make('span', 'mobile-label', label), transition(before, after));
+        const comparable = route.repeatDelta !== null;
+        cell.append(make('span', 'mobile-label', label), comparable ? transition(before, after) : observations(before, after));
         tr.append(cell);
       }
       body.append(tr);
@@ -1160,14 +1292,19 @@ return { compareResults, formatComparisonMarkdown };
     get('pair-title').textContent = demoPair ? 'Demo pair' : 'Local captures';
     get('pair-demo').hidden = demoPair;
     comparison = pair.before && pair.after ? compareResults(pair.before.result, pair.after.result) : null;
+    showTraceNote(get('pair-trace-note'), get('compare-ignore-traceparent').checked,
+      pair.before?.result.traceSplit || pair.after?.result.traceSplit);
     const metrics = get('pair-metrics');
     metrics.hidden = !comparison;
     metrics.replaceChildren();
     if (comparison) {
+      const separate = comparison.counts.coverageChanged || comparison.counts.baselineOnly ||
+        comparison.counts.candidateOnly || !comparison.coverage.sharedRoutes;
       for (const [label, format] of routeColumns.slice(1)) {
         const block = make('div');
         const value = make('dd');
-        value.append(transition(format(comparison.before), format(comparison.after)));
+        const renderValues = separate ? observations : transition;
+        value.append(renderValues(format(comparison.before), format(comparison.after)));
         block.append(make('dt', '', label), value);
         metrics.append(block);
       }
@@ -1179,7 +1316,10 @@ return { compareResults, formatComparisonMarkdown };
   }
 
   function pairResult(har) {
-    return analyzeHar(har, { windowMs: Number(get('pair-window').value) });
+    return analyzeHar(har, {
+      windowMs: Number(get('pair-window').value),
+      ignoreTraceparent: get('compare-ignore-traceparent').checked,
+    });
   }
   function loadPairDemo() {
     for (const side of sides) pairReads[side]++;
@@ -1261,14 +1401,16 @@ return { compareResults, formatComparisonMarkdown };
     });
   }
   get('pair-demo').addEventListener('click', loadPairDemo);
-  get('pair-window').addEventListener('change', () => {
+  function reanalyzePair() {
     for (const side of sides) {
       if (pair[side]) pair[side].result = pairResult(pair[side].har);
     }
     visibleRoutes = 40;
     message('');
     showPair();
-  });
+  }
+  get('pair-window').addEventListener('change', reanalyzePair);
+  get('compare-ignore-traceparent').addEventListener('change', reanalyzePair);
   get('more-routes').addEventListener('click', () => {
     visibleRoutes += 40;
     showRoutes();
@@ -1280,8 +1422,8 @@ return { compareResults, formatComparisonMarkdown };
     event.target.value = '';
   });
   get('load-demo').addEventListener('click', useDemo);
-  get('window-select').addEventListener('change', () => {
-    result = analyzeHar(currentHar, { windowMs: Number(get('window-select').value) });
+  function reanalyzeInspect() {
+    result = inspectResult(currentHar);
     currentId = undefined;
     requestPage = 0;
     visibleGroups = 30;
@@ -1289,7 +1431,9 @@ return { compareResults, formatComparisonMarkdown };
     get('copy-label').textContent = 'Copy report';
     showSummary();
     showGroups();
-  });
+  }
+  get('window-select').addEventListener('change', reanalyzeInspect);
+  get('inspect-ignore-traceparent').addEventListener('change', reanalyzeInspect);
   filters.forEach(button => button.addEventListener('click', () => {
     filter = button.dataset.filter;
     visibleGroups = 30;

@@ -1,4 +1,18 @@
 const timestampPattern = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:?\d\d)$/i;
+// Full URLs can contain credentials and query values. Only expose equality to callers.
+const captureResources = new WeakMap();
+
+export function sameResourceCoverage(before, after, method, endpoint) {
+  const key = method + ' ' + endpoint;
+  const initial = captureResources.get(before)?.get(key);
+  const current = captureResources.get(after)?.get(key);
+  if (!initial || !current) throw new TypeError('Expected original analysis results with shared resource coverage.');
+  if (initial.size !== current.size) return false;
+  for (const [url, hadSuccess] of initial) {
+    if (current.get(url) !== hadSuccess) return false;
+  }
+  return true;
+}
 
 function pairsForIdentity(items, headers) {
   if (items === undefined) return undefined;
@@ -43,6 +57,18 @@ function initiatorLocation(initiator) {
   return initiator?.type === 'parser' ? sourceLocation(initiator) : undefined;
 }
 
+function variesOnTraceparent(headers) {
+  if (headers === undefined) return false;
+  // Invalid Vary metadata cannot establish that dropping the header is safe.
+  if (!Array.isArray(headers)) return true;
+  return headers.some(header => {
+    if (typeof header?.name !== 'string') return true;
+    if (header.name.toLowerCase() !== 'vary') return false;
+    return typeof header.value !== 'string' ||
+      header.value.split(',').some(field => ['traceparent', '*'].includes(field.trim().toLowerCase()));
+  });
+}
+
 function parseRequest(entry, index) {
   const request = entry?.request;
   if (request?.method !== 'GET' && request?.method !== 'HEAD') return null;
@@ -71,8 +97,15 @@ function parseRequest(entry, index) {
   const status = response?.status;
   const bytes = response?._transferSize;
   const cacheFlag = entry._fromCache ?? response?._fromCache;
+  const key = fields => JSON.stringify([entry.pageref, request.method, url.href, fields, cookies]);
+  const identity = key(headers);
+  let traceIdentity = identity;
+  const protectedVary = variesOnTraceparent(response?.headers);
+  const hasTrace = headers?.some(([name]) => name === 'traceparent');
+  if (protectedVary) traceIdentity = 'vary ' + identity;
+  else if (hasTrace) traceIdentity = key(headers.filter(([name]) => name !== 'traceparent'));
   return {
-    identity: JSON.stringify([entry.pageref, request.method, url.href, headers, cookies]),
+    identity, traceIdentity, relaxedTrace: hasTrace && !protectedVary, url: url.href,
     method: request.method,
     endpoint: url.origin + url.pathname,
     initiator: initiatorLocation(entry._initiator),
@@ -85,6 +118,28 @@ function parseRequest(entry, index) {
       response?._fromDiskCache === true || response?._fromMemoryCache === true ||
       entry._fromDiskCache === true || entry._fromMemoryCache === true,
   };
+}
+
+// A strict capture is ambiguous when a trace header is the sole difference
+// between otherwise matching calls inside the user's selected time window.
+function hasTraceSplit(byIdentity, traceCandidates, windowMs) {
+  if (!traceCandidates.size) return false;
+  const candidates = new Map();
+  for (const records of byIdentity.values()) {
+    for (const record of records) {
+      if (!traceCandidates.has(record.traceIdentity)) continue;
+      if (!candidates.has(record.traceIdentity)) candidates.set(record.traceIdentity, []);
+      candidates.get(record.traceIdentity).push(record);
+    }
+  }
+  for (const records of candidates.values()) {
+    records.sort((a, b) => a.start - b.start || a.index - b.index);
+    for (let i = 1; i < records.length; i++) {
+      if (records[i].identity !== records[i - 1].identity &&
+          records[i].start - records[i - 1].start <= windowMs) return true;
+    }
+  }
+  return false;
 }
 
 function summarizeCluster(records, begin, end) {
@@ -114,20 +169,28 @@ function summarizeCluster(records, begin, end) {
 }
 
 /** Find nearby requests that match on the fields actually present in a HAR capture. */
-export function analyzeHar(har, { windowMs = 5000 } = {}) {
+export function analyzeHar(har, { windowMs = 5000, ignoreTraceparent = false } = {}) {
   if (!Number.isSafeInteger(windowMs) || windowMs < 0) {
     throw new RangeError('windowMs must be a nonnegative integer in milliseconds.');
   }
   const entries = har?.log?.entries;
   if (!Array.isArray(entries)) throw new TypeError('Expected a HAR object with a log.entries array.');
   const byIdentity = new Map();
+  const resources = new Map();
+  const traceCandidates = new Set();
   let eligibleRequests = 0;
   for (let i = 0; i < entries.length; i++) {
     const row = parseRequest(entries[i], i);
     if (!row) continue;
-    const { identity, ...record } = row;
+    const identity = ignoreTraceparent ? row.traceIdentity : row.identity;
     if (!byIdentity.has(identity)) byIdentity.set(identity, []);
-    byIdentity.get(identity).push(record);
+    byIdentity.get(identity).push(row);
+    if (!ignoreTraceparent && row.relaxedTrace) traceCandidates.add(row.traceIdentity);
+    const key = row.method + ' ' + row.endpoint;
+    if (!resources.has(key)) resources.set(key, new Map());
+    const urls = resources.get(key);
+    const successful = (row.status >= 200 && row.status < 300) || row.status === 304;
+    urls.set(row.url, successful || urls.get(row.url) === true);
     eligibleRequests++;
   }
 
@@ -154,9 +217,12 @@ export function analyzeHar(har, { windowMs = 5000 } = {}) {
     b.group.repeatCount - a.group.repeatCount || a.firstStart - b.firstStart || a.firstIndex - b.firstIndex);
   const result = {
     windowMs, totalEntries: entries.length, eligibleRequests, skippedEntries: entries.length - eligibleRequests,
+    ...(ignoreTraceparent ? { ignoreTraceparent: true } : {}),
+    ...(hasTraceSplit(byIdentity, traceCandidates, windowMs) ? { traceSplit: true } : {}),
     routes: [...routeCoverage.values()], groups: [],
     repeatCount: 0, overlapCount: 0, repeatBytes: 0, unknownByteCount: 0,
   };
+  captureResources.set(result, resources);
   for (const { group } of clusters) {
     group.id = 'G' + String(result.groups.length + 1).padStart(2, '0');
     result.groups.push(group);

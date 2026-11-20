@@ -23,7 +23,7 @@ test('a route still observed once confirms zero repeats after the change', () =>
   const after = capture(calls('/feed', [1]), calls('/health', [100]));
   const diff = compareResults(before, after);
   assert.deepEqual(diff.coverage, { beforeRoutes: 2, afterRoutes: 2, sharedRoutes: 2 });
-  assert.deepEqual(diff.counts, { reduced: 1, increased: 0, mixed: 0, unchanged: 0, baselineOnly: 0, candidateOnly: 0 });
+  assert.deepEqual(diff.counts, { reduced: 1, increased: 0, mixed: 0, unchanged: 0, baselineOnly: 0, candidateOnly: 0, coverageChanged: 0 });
   assert.deepEqual(diff.rows, [{
     id: 'R01', method: 'GET', endpoint: origin + '/feed', state: 'reduced',
     before: { requests: 3, repeatCount: 2, overlapCount: 2, repeatBytes: 240, unknownByteCount: 0 },
@@ -48,7 +48,7 @@ test('one-sided routes include coverage but no directional or byte deltas', () =
 
 test('aggregates query variants and distinct time clusters only after counting bursts', () => {
   const before = capture(calls('/lookup?q=hidden-query', [0, 20, 8000, 8010]), calls('/lookup?q=second', [22, 24]));
-  const after = capture(calls('/lookup?q=third', [0, 2]));
+  const after = capture(calls('/lookup?q=second', [0, 2]), calls('/lookup?q=hidden-query', [3]));
   const diff = compareResults(before, after);
   const [row] = diff.rows;
   assert.equal(diff.rows.length, 1);
@@ -57,6 +57,39 @@ test('aggregates query variants and distinct time clusters only after counting b
   assert.equal(row.after.repeatCount, 1);
   assert.equal(row.repeatDelta, -2);
   assert.equal(row.endpoint, origin + '/lookup');
+});
+
+test('changing the full URL set on the same path withholds deltas without exposing private values', () => {
+  const before = capture(calls('/items?lang=hidden-en', [0, 10, 20]));
+  for (const after of [
+    capture(calls('/items?lang=hidden-fr', [0])),
+    capture(calls('/items?lang=hidden-en', [0]), calls('/items?lang=hidden-fr', [10])),
+  ]) {
+    const diff = compareResults(before, after);
+    assert.equal(diff.counts.coverageChanged, 1);
+    const row = diff.rows[0];
+    assert.equal(row.state, 'coverage-changed');
+    assert.deepEqual([row.repeatDelta, row.overlapDelta, row.byteDelta], [null, null, null]);
+    for (const output of [JSON.stringify(before), JSON.stringify(after), JSON.stringify(diff),
+      JSON.stringify(publicComparison(diff, { includeEndpoints: true })), formatComparisonMarkdown(diff, { includeEndpoints: true })]) {
+      assert.doesNotMatch(output, /hidden-(en|fr)/);
+    }
+  }
+});
+
+test('a failed or unknown response cannot replace successful coverage on the same resource', () => {
+  const before = capture(calls('/items', [0, 10, 20]));
+  for (const status of [500, 0, undefined, 204, 304]) {
+    const after = calls('/items', [0]);
+    after[0].response.status = status;
+    const diff = compareResults(before, capture(after));
+    const success = status === 204 || status === 304;
+    assert.equal(diff.rows[0].state, success ? 'reduced' : 'coverage-changed');
+    assert.equal(diff.rows[0].repeatDelta, success ? -2 : null);
+  }
+  const mixedStatuses = calls('/items', [0, 10]);
+  mixedStatuses[1].response.status = 500;
+  assert.equal(compareResults(capture(mixedStatuses), before).rows[0].state, 'increased');
 });
 
 test('unknown sizes withhold only the byte delta and known zero stays measurable', () => {

@@ -6,6 +6,8 @@ Open a HAR from your browser, follow an overlapping request to its call site, th
 
 [Standalone inspector](index.html) · [中文说明](README.zh-CN.md) · [Run the live storefront](examples/live/README.md)
 
+**A bug you can replay.** With Refine 4.58.0, opening a list sent one GET. Version 5.0.6 sent two in the same React development session setup. Both runs rendered the same post. Compare the real captures in the browser or run the CLI against them. [Four recordings from Refine issue 7132](examples/refine-7132/README.md)
+
 ![EchoHAR comparing a pair of storefront captures. Recommendation calls drop from three to one. Cart and config remain unchanged.](docs/comparison.png)
 
 ## See a fix in 30 seconds
@@ -58,7 +60,7 @@ node bin/echohar.mjs --compare examples/storefront.har examples/storefront.after
 node bin/echohar.mjs capture.har --format json
 ```
 
-Exit code **0** means the requested command succeeded. Compare mode with `--fail-on-regression` returns **1** if either repeats or overlaps rise on any shared route (including mixed changes), and **3** if there is no shared route or a repeat-bearing route appears on only one side. A confirmed increase takes precedence. Single-capture `--fail-on-overlap` returns **1** for an observed overlap. **2** means input or usage error. Both gates print the report to stdout. [See the GitHub Actions example](.github/workflows/ci.yml)
+Exit code **0** means the requested command succeeded. With a gate enabled, **1** means an observed overlap (single capture) or an increase in repeats or overlaps on a comparable route (two captures). **3** means inconclusive. Causes include ambiguous trace headers, no shared route, or a repeat-bearing route with different coverage. A confirmed finding takes precedence. **2** means input or usage error. Both gates print the report to stdout. [See the GitHub Actions example](.github/workflows/ci.yml)
 
 ## Reading the results
 
@@ -71,9 +73,9 @@ Exit code **0** means the requested command succeeded. Compare mode with `--fail
 
 EchoHAR matches the HTTP method, canonical full URL (including query order and values), page reference when supplied, and captured request headers and cookies. Fragments are ignored. It skips methods other than GET and HEAD, requests with evidence of a body, and entries with unusable identity or timing data. Groups are ranked by known repeat transfer, then repeat count.
 
-When a capture includes Chrome initiator metadata, the request table shows the source file and line that triggered each request. Other exporters can omit this metadata. Repeated requests can be deliberate. Check the call site, retry logic and freshness requirements before removing a call. Sanitized HARs can omit credentials, and header changes such as per-request trace IDs can split otherwise similar calls.
+When a capture includes Chrome initiator metadata, the request table shows the source file and line. Repeated requests can be deliberate. Check the call site, retry logic and freshness requirements before removing a call. Sanitized HARs can omit credentials. When only `traceparent` splits nearby calls, strict mode warns you. **Ignore traceparent** (CLI `--ignore-traceparent`) groups those calls unless the response specifies `Vary: traceparent` or `Vary: *`. Authentication, cookies and other request headers still participate in matching.
 
-Comparison counts repeats within each capture first, then compares totals per method, origin and exact path. Query variants can contribute to the same route total. Different hosts or ports count as separate origins. A byte delta is available only when every repeat on both sides has a known transfer size. These measurements describe the two recorded runs.
+Comparison counts repeats within each capture first, then groups observations by method, origin and path. Deltas on repeat-bearing routes require the same set of exact resource URLs, including query values, and matching availability of a successful response (HTTP 2xx or 304) for each URL. A switch from English to French content via a query parameter, or from a successful load to a single HTTP 500, yields **Coverage changed**. A byte delta also requires every repeat to have a known transfer size. Reports omit query values. Check application output separately.
 
 ## What the report contains
 

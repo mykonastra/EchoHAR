@@ -3,6 +3,7 @@ export function publicReport(result, { includeEndpoints = false } = {}) {
   const { windowMs, totalEntries, eligibleRequests, skippedEntries, repeatCount, overlapCount, repeatBytes, unknownByteCount } = result;
   return {
     schemaVersion: 1, windowMs, totalEntries, eligibleRequests, skippedEntries,
+    ignoreTraceparent: result.ignoreTraceparent === true, traceSplit: result.traceSplit === true,
     repeatCount, overlapCount, repeatBytes, unknownByteCount,
     groups: result.groups.map(group => ({
       id: group.id,
@@ -38,6 +39,10 @@ export function formatMarkdown(result, options = {}) {
     `**${r.repeatCount} repeats** in ${r.groups.length} groups. ${r.overlapCount} started while an earlier request in the group was still in flight.`,
     `Known transfer on repeats: **${r.repeatBytes} bytes**. Repeats with unknown transfer size: ${r.unknownByteCount}.`,
   ];
+  if (r.ignoreTraceparent) lines.push('', 'Matching ignored traceparent unless the response declared it in Vary or declared Vary: *.');
+  if (r.traceSplit) {
+    lines.push('', 'Traceparent values split otherwise matching requests within the repeat window. Run again with `--ignore-traceparent` to inspect them together.');
+  }
   if (r.groups.length) {
     const show = options.includeEndpoints === true;
     lines.push('', `| Group | Method | ${show ? 'Endpoint | ' : ''}Requests | Overlapping repeats | Known repeat bytes | Unknown sizes |`,

@@ -6,8 +6,12 @@ const read = async path => (await readFile(new URL(path, root), 'utf8')).replace
 function stripExports(source) {
   return source.replace(/^export (?=(?:const|function) )/gm, '');
 }
-async function wrapModule(path, names) {
-  const body = stripExports(await read(path));
+async function wrapModule(path, names, imports = []) {
+  let body = stripExports(await read(path));
+  for (const statement of imports) {
+    if (!body.includes(statement)) throw Error('Missing expected import in ' + path);
+    body = body.replace(statement, '');
+  }
   if (/^(?:import|export)\s/m.test(body)) throw Error('Unsupported inline module shape in ' + path);
   return `const { ${names.join(', ')} } = (() => {\n${body}\nreturn { ${names.join(', ')} };\n})();`;
 }
@@ -16,9 +20,11 @@ function replaceOnce(template, pattern, generate) {
   return template.replace(pattern, generate);
 }
 const [template, css, analysis, demo, report, compare, app] = await Promise.all([
-  read('web/index.html'), read('web/styles.css'), wrapModule('src/analyze.mjs', ['analyzeHar']),
+  read('web/index.html'), read('web/styles.css'), wrapModule('src/analyze.mjs', ['analyzeHar', 'sameResourceCoverage']),
   wrapModule('src/demo.mjs', ['demoHar', 'fixedDemoHar']), wrapModule('src/report.mjs', ['formatMarkdown']),
-  wrapModule('src/compare.mjs', ['compareResults', 'formatComparisonMarkdown']), read('web/app.mjs'),
+  wrapModule('src/compare.mjs', ['compareResults', 'formatComparisonMarkdown'], [
+    "import { sameResourceCoverage } from './analyze.mjs';",
+  ]), read('web/app.mjs'),
 ]);
 const entry = app.replace(/^import\s*\{[^}]+\}\s*from\s*['"]\.\.\/src\/(?:analyze|demo|report|compare)\.mjs['"];?\s*$/gm, '');
 if (/^(?:import|export)\s/m.test(entry)) throw Error('Unexpected module in browser entry point.');

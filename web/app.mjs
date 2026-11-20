@@ -61,7 +61,22 @@ import { compareResults, formatComparisonMarkdown } from '../src/compare.mjs';
   const pageSize = 15;
   const filters = document.querySelectorAll('[data-filter]');
 
+  function showTraceNote(note, ignored, split) {
+    note.hidden = !ignored && !split;
+    note.textContent = ignored
+      ? 'Matching ignores eligible traceparent differences. Responses that vary by traceparent still use strict matching.'
+      : split ? 'Trace headers separate otherwise matching calls. Enable Ignore traceparent to recheck potential repeats.' : '';
+  }
+
+  function inspectResult(har) {
+    return analyzeHar(har, {
+      windowMs: Number(get('window-select').value),
+      ignoreTraceparent: get('inspect-ignore-traceparent').checked,
+    });
+  }
+
   function showSummary() {
+    showTraceNote(get('trace-note'), get('inspect-ignore-traceparent').checked, result.traceSplit);
     get('source-detail').textContent = number.format(result.totalEntries) + ' entries · ' + number.format(result.eligibleRequests) + ' eligible';
     get('metric-groups').textContent = number.format(result.groups.length);
     get('metric-repeats').textContent = number.format(result.repeatCount);
@@ -225,7 +240,7 @@ import { compareResults, formatComparisonMarkdown } from '../src/compare.mjs';
   }
 
   function useCapture(har, name, isDemo) {
-    const next = analyzeHar(har, { windowMs: Number(get('window-select').value) });
+    const next = inspectResult(har);
     currentHar = har;
     prefillBefore = !isDemo;
     result = next;
@@ -267,6 +282,16 @@ import { compareResults, formatComparisonMarkdown } from '../src/compare.mjs';
     return line;
   }
 
+  function observations(before, after) {
+    const block = make('span', 'observations');
+    for (const [label, value] of [['Before', before], ['After', after]]) {
+      const line = make('span');
+      line.append(make('small', '', label + ' '), document.createTextNode(value));
+      block.append(line);
+    }
+    return block;
+  }
+
   function transferTotal(stats) {
     if (!stats.unknownByteCount) return size(stats.repeatBytes);
     return stats.repeatBytes ? '≥ ' + size(stats.repeatBytes) : 'Unknown';
@@ -274,9 +299,9 @@ import { compareResults, formatComparisonMarkdown } from '../src/compare.mjs';
 
   const stateLabels = {
     reduced: 'Reduced', increased: 'Increased', mixed: 'Mixed', unchanged: 'Unchanged',
-    'baseline-only': 'Before only', 'candidate-only': 'After only',
+    'baseline-only': 'Before only', 'candidate-only': 'After only', 'coverage-changed': 'Coverage changed',
   };
-  const stateCountKeys = { 'baseline-only': 'baselineOnly', 'candidate-only': 'candidateOnly' };
+  const stateCountKeys = { 'baseline-only': 'baselineOnly', 'candidate-only': 'candidateOnly', 'coverage-changed': 'coverageChanged' };
   const routeColumns = [
     ['Eligible calls', stats => number.format(stats.requests)],
     ['Repeats', stats => number.format(stats.repeatCount)],
@@ -289,11 +314,15 @@ import { compareResults, formatComparisonMarkdown } from '../src/compare.mjs';
     get('more-routes').hidden = !comparison || visibleRoutes >= comparison.rows.length;
     const coverage = comparison?.coverage;
     const unmatched = coverage && (coverage.sharedRoutes === 0 || coverage.sharedRoutes < Math.max(coverage.beforeRoutes, coverage.afterRoutes));
+    const changed = comparison?.counts.coverageChanged;
     const note = get('coverage-note');
-    note.hidden = !unmatched;
+    note.hidden = !unmatched && !changed;
     note.textContent = coverage?.sharedRoutes === 0
       ? 'Inconclusive comparison. The two captures share no eligible routes. Record the same interaction in both runs.'
-      : 'Coverage differs. A route observed in one capture has no comparable change.';
+      : [
+        changed && 'Coverage changed on a shared route. The requested resources or their successful responses differ between recordings. Read the counts for each capture separately.',
+        unmatched && 'Some routes were observed in only one capture.',
+      ].filter(Boolean).join(' ');
     get('pair-coverage').textContent = coverage ? coverage.sharedRoutes + ' shared routes · ' + coverage.beforeRoutes + ' before · ' + coverage.afterRoutes + ' after' : '';
     get('changes-summary').textContent = comparison ? Object.entries(stateLabels).flatMap(([state, label]) => {
       const count = comparison.counts[stateCountKeys[state] || state];
@@ -335,7 +364,8 @@ import { compareResults, formatComparisonMarkdown } from '../src/compare.mjs';
         const cell = make('td', 'route-value');
         const before = route.before?.requests ? format(route.before) : '—';
         const after = route.after?.requests ? format(route.after) : '—';
-        cell.append(make('span', 'mobile-label', label), transition(before, after));
+        const comparable = route.repeatDelta !== null;
+        cell.append(make('span', 'mobile-label', label), comparable ? transition(before, after) : observations(before, after));
         tr.append(cell);
       }
       body.append(tr);
@@ -352,14 +382,19 @@ import { compareResults, formatComparisonMarkdown } from '../src/compare.mjs';
     get('pair-title').textContent = demoPair ? 'Demo pair' : 'Local captures';
     get('pair-demo').hidden = demoPair;
     comparison = pair.before && pair.after ? compareResults(pair.before.result, pair.after.result) : null;
+    showTraceNote(get('pair-trace-note'), get('compare-ignore-traceparent').checked,
+      pair.before?.result.traceSplit || pair.after?.result.traceSplit);
     const metrics = get('pair-metrics');
     metrics.hidden = !comparison;
     metrics.replaceChildren();
     if (comparison) {
+      const separate = comparison.counts.coverageChanged || comparison.counts.baselineOnly ||
+        comparison.counts.candidateOnly || !comparison.coverage.sharedRoutes;
       for (const [label, format] of routeColumns.slice(1)) {
         const block = make('div');
         const value = make('dd');
-        value.append(transition(format(comparison.before), format(comparison.after)));
+        const renderValues = separate ? observations : transition;
+        value.append(renderValues(format(comparison.before), format(comparison.after)));
         block.append(make('dt', '', label), value);
         metrics.append(block);
       }
@@ -371,7 +406,10 @@ import { compareResults, formatComparisonMarkdown } from '../src/compare.mjs';
   }
 
   function pairResult(har) {
-    return analyzeHar(har, { windowMs: Number(get('pair-window').value) });
+    return analyzeHar(har, {
+      windowMs: Number(get('pair-window').value),
+      ignoreTraceparent: get('compare-ignore-traceparent').checked,
+    });
   }
   function loadPairDemo() {
     for (const side of sides) pairReads[side]++;
@@ -453,14 +491,16 @@ import { compareResults, formatComparisonMarkdown } from '../src/compare.mjs';
     });
   }
   get('pair-demo').addEventListener('click', loadPairDemo);
-  get('pair-window').addEventListener('change', () => {
+  function reanalyzePair() {
     for (const side of sides) {
       if (pair[side]) pair[side].result = pairResult(pair[side].har);
     }
     visibleRoutes = 40;
     message('');
     showPair();
-  });
+  }
+  get('pair-window').addEventListener('change', reanalyzePair);
+  get('compare-ignore-traceparent').addEventListener('change', reanalyzePair);
   get('more-routes').addEventListener('click', () => {
     visibleRoutes += 40;
     showRoutes();
@@ -472,8 +512,8 @@ import { compareResults, formatComparisonMarkdown } from '../src/compare.mjs';
     event.target.value = '';
   });
   get('load-demo').addEventListener('click', useDemo);
-  get('window-select').addEventListener('change', () => {
-    result = analyzeHar(currentHar, { windowMs: Number(get('window-select').value) });
+  function reanalyzeInspect() {
+    result = inspectResult(currentHar);
     currentId = undefined;
     requestPage = 0;
     visibleGroups = 30;
@@ -481,7 +521,9 @@ import { compareResults, formatComparisonMarkdown } from '../src/compare.mjs';
     get('copy-label').textContent = 'Copy report';
     showSummary();
     showGroups();
-  });
+  }
+  get('window-select').addEventListener('change', reanalyzeInspect);
+  get('inspect-ignore-traceparent').addEventListener('change', reanalyzeInspect);
   filters.forEach(button => button.addEventListener('click', () => {
     filter = button.dataset.filter;
     visibleGroups = 30;

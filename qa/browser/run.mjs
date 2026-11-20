@@ -61,6 +61,30 @@ async function inspectPair(browser, before, after) {
   }
 }
 
+async function inspectRefineCapture(browser) {
+  const context = await browser.newContext({ offline: true });
+  try {
+    const page = await context.newPage();
+    await page.goto(new URL('../../index.html#compare', import.meta.url).href);
+    for (const [side, version] of [['before', 'v4'], ['after', 'v5']]) {
+      const name = version + '-traced.har';
+      await page.locator('#' + side + '-input').setInputFiles(fileURLToPath(
+        new URL('../../examples/refine-7132/' + name, import.meta.url)));
+      await page.waitForFunction(([side, name]) => document.getElementById(side + '-name').textContent === name,
+        [side, name]);
+    }
+    assert.ok(await page.locator('#pair-trace-note').isVisible());
+    await page.locator('#compare-ignore-traceparent').check();
+    const row = page.locator('tr[data-state="increased"]');
+    await row.waitFor();
+    assert.match(await row.innerText(), /\/api\/posts/);
+    assert.deepEqual((await row.locator('.transition').allTextContents()).slice(0, 3),
+      ['1→2', '0→1', '0→1']);
+  } finally {
+    await context.close();
+  }
+}
+
 const directory = await mkdtemp(join(tmpdir(), 'echohar-browser-'));
 const before = join(directory, 'before.har');
 const after = join(directory, 'after.har');
@@ -105,6 +129,7 @@ try {
   const reverse = JSON.parse(compare(after, before, 'json', 1));
   assert.equal(reverse.rows[0].state, 'increased');
   await inspectPair(browser, before, after);
+  await inspectRefineCapture(browser);
   console.log('Browser check passed. Same product, 3 → 1 GETs, 2 → 0 overlaps in the offline UI. Forward gate 0, reverse gate 1.');
 } finally {
   try {
