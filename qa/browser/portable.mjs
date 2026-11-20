@@ -1,5 +1,6 @@
 // Exercise the shipped file directly. The browser context stays offline.
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { chromium, firefox, webkit } from 'playwright-core';
 
@@ -7,6 +8,9 @@ const engine = process.argv[2];
 const engines = { chromium, firefox, webkit };
 if (!Object.hasOwn(engines, engine)) throw Error('Choose chromium, firefox or webkit.');
 const repo = new URL('../../', import.meta.url);
+// On Windows, WebKit intermittently returns NotFoundError for automated disk selections.
+// Exercise the same file contents there. The Linux WebKit CI job uses disk paths.
+const useFileBytes = process.platform === 'win32' && engine === 'webkit';
 const browser = await engines[engine].launch({
   executablePath: engine === 'chromium' ? process.env.ECHOHAR_CHROME || undefined : undefined,
 });
@@ -40,7 +44,9 @@ try {
     assert.ok(await route.isVisible());
   }
   for (const [side, name] of [['before', 'storefront.har'], ['after', 'storefront.after.har']]) {
-    await page.locator('#' + side + '-input').setInputFiles(fileURLToPath(new URL('examples/' + name, repo)));
+    const path = fileURLToPath(new URL('examples/' + name, repo));
+    const input = useFileBytes ? { name, mimeType: 'application/json', buffer: await readFile(path) } : path;
+    await page.locator('#' + side + '-input').setInputFiles(input);
     await page.waitForFunction(([side, name]) => document.getElementById(side + '-name').textContent === name,
       [side, name]);
   }
@@ -55,6 +61,7 @@ try {
   assert.deepEqual(requests, []);
   console.log(JSON.stringify({ engine, version: browser.version(), offline: true, case: 'Refine #7132',
     transitions: ['1→2', '0→1', '0→1'], widths: [320, 375, 768, 1280], import: 'ok',
+    fileInput: useFileBytes ? 'Playwright file payload' : 'disk path',
     keptValidPairAfterError: true, errors, httpRequests: requests }));
 } finally {
   await browser.close();

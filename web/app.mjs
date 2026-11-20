@@ -48,10 +48,23 @@ import { compareResults, formatComparisonMarkdown } from '../src/compare.mjs';
     get('message').hidden = !text;
   };
   const announce = text => { get('update-status').textContent = text; };
+  class CaptureReadError extends Error {}
   const decodeCapture = async file => {
-    const raw = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer());
+    let bytes;
+    try {
+      bytes = await file.arrayBuffer();
+    } catch (cause) {
+      throw new CaptureReadError('File bytes unavailable.', { cause });
+    }
+    const raw = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
     return JSON.parse(raw);
   };
+  function fileErrorMessage(error, target) {
+    if (error instanceof CaptureReadError) {
+      return 'Could not read ' + target + '. Select the file again or choose a local copy.';
+    }
+    return 'Could not open ' + target + '. Choose a UTF-8 JSON HAR with a log.entries array.';
+  }
 
   let currentHar;
   let prefillBefore = false;
@@ -328,8 +341,8 @@ import { compareResults, formatComparisonMarkdown } from '../src/compare.mjs';
       const har = await decodeCapture(file);
       if (ticket !== readTicket) return;
       useCapture(har, file.name, false);
-    } catch {
-      if (ticket === readTicket) message('Could not open this file. Choose a UTF-8 JSON HAR with a log.entries array. Still showing ' + get('capture-name').textContent + '.');
+    } catch (error) {
+      if (ticket === readTicket) message(fileErrorMessage(error, 'this file') + ' Still showing ' + get('capture-name').textContent + '.');
     } finally {
       if (ticket === readTicket) {
         reading = false;
@@ -395,7 +408,10 @@ import { compareResults, formatComparisonMarkdown } from '../src/compare.mjs';
         unusable && 'Incomplete input: some potentially eligible entries could not be read. Before: ' +
           number.format(comparison.before.unusableEntries || 0) + '. After: ' + number.format(comparison.after.unusableEntries || 0) + '.',
       ].filter(Boolean).join(' ');
-    get('pair-coverage').textContent = coverage ? quantity(coverage.sharedRoutes, 'shared route') + ' · ' + quantity(coverage.sharedResources, 'comparable resource variant') + ' · ' + coverage.beforeRoutes + ' before · ' + coverage.afterRoutes + ' after' : '';
+    get('pair-coverage').textContent = coverage ? [
+      quantity(coverage.beforeRoutes, 'route') + ' before', quantity(coverage.afterRoutes, 'route') + ' after',
+      coverage.sharedRoutes + ' shared', quantity(coverage.sharedResources, 'comparable resource variant'),
+    ].join(' · ') : '';
     get('changes-summary').textContent = comparison ? Object.entries(stateLabels).flatMap(([state, label]) => {
       const count = comparison.counts[stateCountKeys[state] || state];
       return count ? [count + ' ' + label.toLowerCase()] : [];
@@ -541,10 +557,10 @@ import { compareResults, formatComparisonMarkdown } from '../src/compare.mjs';
       pairMessage(side, '');
       showPair();
       announce('Loaded ' + file.name + ' as the ' + side + ' capture.');
-    } catch {
+    } catch (error) {
       if (ticket === pairReads[side]) {
         const prior = pair[side] ? ' Still showing ' + pair[side].name + '.' : '';
-        pairMessage(side, 'Could not open the ' + side + ' capture. Choose a UTF-8 JSON HAR with a log.entries array.' + prior);
+        pairMessage(side, fileErrorMessage(error, 'the ' + side + ' capture') + prior);
       }
     } finally {
       if (ticket === pairReads[side]) {

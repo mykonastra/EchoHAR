@@ -37,6 +37,7 @@ export async function checkBrowserUi(browser, appUrl = new URL('../../index.html
       document.execCommand = () => false;
       const read = File.prototype.arrayBuffer;
       File.prototype.arrayBuffer = async function () {
+        if (this.name === 'unavailable.har') throw new DOMException('Unavailable file handle', 'NotFoundError');
         if (this.name === 'slow.har') await new Promise(resolve => { window.finishRead = resolve; });
         return read.call(this);
       };
@@ -64,7 +65,14 @@ export async function checkBrowserUi(browser, appUrl = new URL('../../index.html
       Buffer.from('{"log":{"entries":[]},"label":"'), Buffer.from([0xff]), Buffer.from('"}'),
     ])));
     await page.waitForFunction(() => document.querySelector('#message').textContent.includes('Could not open'));
+    assert.match(await node('#message').innerText(), /UTF-8 JSON HAR/);
     assert.equal(await node('#capture-name').innerText(), 'known-zero.har');
+    await node('#file-input').setInputFiles(payload('unavailable.har', capture()));
+    await page.waitForFunction(() => document.querySelector('#message').textContent.includes('Could not read this file'));
+    assert.match(await node('#message').innerText(), /Select the file again or choose a local copy/);
+    assert.equal(await node('#capture-name').innerText(), 'known-zero.har');
+    assert.equal(await node('#metric-overlap').innerText(), '0');
+    assert.ok(await node('#copy-report').isEnabled());
 
     await node('#file-input').setInputFiles(payload('slow.har', capture()));
     await page.waitForFunction(() => typeof window.finishRead === 'function');
@@ -86,6 +94,18 @@ export async function checkBrowserUi(browser, appUrl = new URL('../../index.html
     await node('#compare-ignore-traceparent').press('Space');
     const increased = node('tr[data-state="increased"]');
     await increased.waitFor();
+    for (const side of ['before','after']) {
+      await node('#' + side + '-input').setInputFiles(payload('unavailable.har', capture()));
+      await page.waitForFunction(side => document.querySelector('#message').textContent.includes('Could not read the ' + side + ' capture'), side);
+      assert.match(await node('#message').innerText(), /Select the file again or choose a local copy/);
+      assert.equal(await node('#pair-title').innerText(), 'Refine #7132');
+      assert.ok(await increased.isVisible());
+      assert.ok(await node('#copy-report').isEnabled());
+    }
+    await node('#after-input').setInputFiles(payload('bad-schema.har', {log:{entries:'invalid'}}));
+    await page.waitForFunction(() => document.querySelector('#message').textContent.includes('Could not open the after capture'));
+    assert.match(await node('#message').innerText(), /UTF-8 JSON HAR/);
+    assert.ok(await increased.isVisible());
     assert.match(await increased.innerText(), /R01/);
     assert.match(await increased.innerText(), /\/api\/posts/);
     await node('#copy-report').click();
