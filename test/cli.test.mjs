@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import { mkdtempSync, readFileSync, rmSync, rmdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -79,7 +80,7 @@ test('overlap gate reports success or findings separately from input errors', ()
   assert.equal(finding.status, 1);
   assert.match(finding.stdout, /5 repeats/);
   const clean = run(['-', '--fail-on-overlap'], '\uFEFF' + emptyHar);
-  assert.equal(clean.status, 0, clean.stderr);
+  assert.equal(clean.status, 3, clean.stderr);
   assert.match(clean.stdout, /0 repeats/);
   for (const [args, input] of [
     [[], ''], [['-', '--demo'], emptyHar], [['--demo', '--format', 'csv'], ''],
@@ -92,6 +93,93 @@ test('overlap gate reports success or findings separately from input errors', ()
     assert.match(bad.stderr, /^echohar: /);
   }
   assert.equal(run(['--help']).status, 0);
+});
+
+test('single capture gate requires an eligible observation and sufficient timing', () => {
+  const capture = JSON.parse(tracedCapture(2));
+  capture.log.entries[0].time = -1;
+  const incomplete = run(['-', '--fail-on-overlap', '--format', 'json'], JSON.stringify(capture));
+  assert.equal(incomplete.status, 3, incomplete.stderr);
+  const data = JSON.parse(incomplete.stdout);
+  assert.equal(data.unknownOverlapCount, 1);
+  assert.equal(data.groups[0].requests[1].overlapUnknown, true);
+  assert.match(run(['-'], JSON.stringify(capture)).stdout, /indeterminate overlap/);
+  capture.log.entries.forEach(entry => { entry.request.method = 'POST'; });
+  const ineligible = run(['-', '--fail-on-overlap'], JSON.stringify(capture));
+  assert.equal(ineligible.status, 3);
+  assert.match(ineligible.stderr, /no eligible requests/i);
+  assert.equal(run(['-'], emptyHar).status, 0);
+  assert.equal(run(['-', '--fail-on-overlap'], tracedCapture(1)).status, 0);
+});
+
+test('comparison gate distinguishes unknown overlap from a confirmed increase', t => {
+  const before = JSON.parse(tracedCapture(2));
+  before.log.entries[0].time = 0;
+  const baseline = temporaryBaseline(t, JSON.stringify(before));
+  const after = structuredClone(before);
+  after.log.entries[0].time = -1;
+  const result = run(['--compare', baseline, '-', '--format', 'json', '--fail-on-regression'], JSON.stringify(after));
+  assert.equal(result.status, 3, result.stderr);
+  assert.equal(JSON.parse(result.stdout).rows[0].state, 'timing-unknown');
+});
+
+test('malformed observations make a clean gate inconclusive; confirmed findings take precedence', t => {
+  const baseline = temporaryBaseline(t, tracedCapture(1));
+  for (const [count, expected] of [[1, 3], [2, 1]]) {
+    const capture = JSON.parse(tracedCapture(count));
+    capture.log.entries.push({ ...capture.log.entries[0], startedDateTime: 'invalid' });
+    for (const args of [['-', '--fail-on-overlap'], ['--compare', baseline, '-', '--fail-on-regression']]) {
+      const result = run([...args, '--format', 'json'], JSON.stringify(capture));
+      assert.equal(result.status, expected, result.stderr);
+      const data = JSON.parse(result.stdout);
+      assert.equal((data.after ?? data).unusableEntries, 1);
+    }
+  }
+});
+
+test('an overlap-only gate accepts known sequential calls separated only by traceparent', () => {
+  const capture = JSON.parse(tracedCapture(2, { trace: true }));
+  capture.log.entries[0].time = 5;
+  const result = run(['-', '--format', 'json', '--fail-on-overlap'], JSON.stringify(capture));
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(JSON.parse(result.stdout).traceSplit, true);
+});
+
+test('validates the file side of a comparison before waiting on an open stdin', async t => {
+  for (const args of [['--compare', '-', sample + '.missing'], ['--compare', sample + '.missing', '-']]) {
+    const child = spawn(process.execPath, [cli, ...args], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+    t.after(() => { if (child.exitCode === null) child.kill(); });
+    const [code] = await once(child, 'close', { signal: AbortSignal.timeout(5000) });
+    assert.equal(code, 2);
+  }
+});
+
+test('a consumer closing the output pipe keeps the CLI gate exit code', async () => {
+  for (const [args, expected] of [[['--demo'], 0], [['--demo', '--fail-on-overlap'], 1]]) {
+    const child = spawn(process.execPath, [cli, ...args], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+    let stderr = '';
+    child.stderr.setEncoding('utf8').on('data', data => { stderr += data; });
+    child.stdout.destroy();
+    const [code] = await once(child, 'close');
+    assert.equal(code, expected, stderr);
+    assert.doesNotMatch(stderr, /EPIPE|Unhandled/);
+  }
+});
+
+test('supports option-like Unicode file names and UTF-8 BOM; rejects corrupt UTF-8', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'echohar-cli-'));
+  const name = '--抓包 sample.har';
+  const path = join(dir, name);
+  t.after(() => { rmSync(path, { force: true }); rmdirSync(dir); });
+  writeFileSync(path, '\uFEFF' + tracedCapture(1));
+  const fileResult = spawnSync(process.execPath, [cli, '--format', 'json', '--', name], { cwd: dir, encoding: 'utf8' });
+  assert.equal(fileResult.status, 0, fileResult.stderr);
+  assert.equal(JSON.parse(fileResult.stdout).eligibleRequests, 1);
+  const broken = Buffer.concat([Buffer.from('{"ignored":"'), Buffer.from([255]), Buffer.from('","log":{"entries":[]}}')]);
+  const corrupt = run(['-'], broken);
+  assert.equal(corrupt.status, 2);
+  assert.equal(corrupt.stdout, '');
+  assert.match(corrupt.stderr, /UTF-8/);
 });
 
 test('narrowing the time window excludes the later cache hit', () => {

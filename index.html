@@ -56,7 +56,7 @@ h1 { font-size: clamp(34px, 4.2vw, 54px); font-weight: 650; line-height: 1.05; l
 .button.primary:hover { background: #46317f; }
 .button.quiet { background: #fff; border-color: #cecbd9; }
 .button.quiet:hover, .more-button:hover { background: #f4f2fa; }
-.button:disabled { opacity: .6; cursor: wait; }
+.button:disabled { opacity: .6; cursor: default; }
 #message { padding: 11px 15px; border-radius: 6px; margin-bottom: 14px; color: #774b10; background: #fff1d5; overflow-wrap: anywhere; }
 .capture-panel, .panel { border: 1px solid var(--line); background: #fff; border-radius: 11px; }
 .capture-toolbar { padding: 12px clamp(14px, 2vw, 25px); display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; border-bottom: 1px solid var(--line); }
@@ -107,7 +107,8 @@ h2 { font-size: 19px; font-weight: 650; letter-spacing: -.035em; }
 .legend { display: inline-flex; gap: 12px; color: #dbd8e9; font-size: 11px; }
 .legend span { display: inline-flex; align-items: center; gap: 5px; }
 .legend i { width: 9px; height: 5px; border-radius: 1px; background: var(--lilac); }
-.legend span:last-child i { background: var(--mint); }
+.legend .key-overlap i { background: var(--mint); }
+.legend .key-uncertain i, .bar.uncertain { background: repeating-linear-gradient(135deg, #c4bfd5 0 2px, #686077 2px 4px); }
 .plot-row { display: grid; grid-template-columns: 33px 1fr; gap: 7px; align-items: stretch; height: 20px; }
 .plot-index { font: 11px/20px var(--mono); color: #cecadd; }
 .track { position: relative; min-width: 0; border-right: 1px solid #554f6c; background-image: repeating-linear-gradient(to right, #59526e 0, #59526e 1px, transparent 1px, transparent 25%); }
@@ -163,7 +164,7 @@ h2 { font-size: 19px; font-weight: 650; letter-spacing: -.035em; }
 .compare-metrics dd { font-size: clamp(24px, 2.8vw, 37px); letter-spacing: -.048em; }
 .transition { display: inline-flex; align-items: baseline; gap: .42em; font-variant-numeric: tabular-nums; }
 .transition .old-value { color: var(--muted); }
-.transition-arrow { color: #888196; font-size: .8em; font-weight: 400; }
+.transition-arrow { color: #635d70; font-size: .8em; font-weight: 400; }
 .compare-metrics .transition { flex-wrap: wrap; column-gap: .32em; color: #fff; }
 .compare-metrics .old-value { color: var(--lilac); }
 .compare-metrics .transition-arrow { color: #b4acc6; }
@@ -191,7 +192,7 @@ h2 { font-size: 19px; font-weight: 650; letter-spacing: -.035em; }
 .coverage-note { border-top: 1px solid var(--line); padding: 10px 18px; font-size: 13px; color: var(--muted); }
 #more-routes { margin: 8px 18px 14px; }
 .sr-only, .clipboard-field { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-.manual-copy { display: block; width: 100%; min-height: 125px; font: 12px/1.4 var(--mono); margin-top: 8px; }
+.manual-copy { display: block; width: 100%; min-height: 125px; font: 12px/1.4 var(--mono); margin: 0 0 14px; }
 .pagination { display: flex; gap: 8px; align-items: center; margin-top: 12px; font-size: 12px; color: var(--muted); }
 .pagination .more-button { margin: 0; }
 .pagination .more-button:disabled { opacity: .55; cursor: default; }
@@ -242,6 +243,18 @@ h2 { font-size: 19px; font-weight: 650; letter-spacing: -.035em; }
   .masthead .local-tag { display: none; }
   .mode-nav { margin-right: 0; }
 }
+@media (forced-colors: active) {
+  .bar, .legend i {
+    forced-color-adjust: none;
+    border: 1px solid CanvasText;
+    background: Canvas;
+  }
+  .bar.is-overlap, .legend .key-overlap i { background: CanvasText; }
+  .bar.uncertain, .legend .key-uncertain i { border: 2px dotted CanvasText; background: Canvas; }
+  .bar.unknown { border: 1px dashed CanvasText; }
+  .group-row[aria-pressed="true"]::before { background: Highlight; forced-color-adjust: none; }
+  button[aria-pressed="true"] { text-decoration: underline; text-underline-offset: .2em; }
+}
 
 </style>
 </head>
@@ -275,6 +288,8 @@ h2 { font-size: 19px; font-weight: 650; letter-spacing: -.035em; }
       </div>
     </section>
     <div id="message" role="status" aria-live="polite" hidden></div>
+    <textarea id="manual-copy" class="manual-copy" aria-label="Markdown report" readonly hidden></textarea>
+    <span id="update-status" class="sr-only" role="status"></span>
     <div id="inspect-view">
     <section class="capture-panel" aria-label="Capture summary">
       <div class="capture-toolbar">
@@ -302,6 +317,8 @@ h2 { font-size: 19px; font-weight: 650; letter-spacing: -.035em; }
         <div title="Known transfer sizes of repeated requests"><dt>Repeat transfer</dt><dd id="metric-bytes">—</dd></div>
       </dl>
       <p id="byte-note" class="byte-note" hidden></p>
+      <p id="timing-note" class="byte-note" hidden></p>
+      <p id="input-note" class="byte-note" hidden></p>
     </section>
     <div class="workspace">
       <section class="group-panel panel" aria-labelledby="list-title">
@@ -326,6 +343,7 @@ h2 { font-size: 19px; font-weight: 650; letter-spacing: -.035em; }
             <span id="pair-title" class="capture-name">Demo pair</span>
             <span id="pair-coverage" class="source-detail"></span>
             <button id="pair-demo" class="text-button" type="button" hidden>Load demo pair</button>
+            <button id="replay-refine" class="text-button" type="button">Replay Refine #7132</button>
           </div>
           <div class="capture-settings">
             <label for="pair-window" class="window-label">Repeat window
@@ -370,21 +388,73 @@ h2 { font-size: 19px; font-weight: 650; letter-spacing: -.035em; }
   </main>
   <div id="drop-overlay" hidden><div>Drop a HAR to inspect</div></div>
   <script type="module">
-const { analyzeHar, sameResourceCoverage } = (() => {
-const timestampPattern = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:?\d\d)$/i;
-// Full URLs can contain credentials and query values. Only expose equality to callers.
+const { analyzeHar, compareResourceEvidence } = (() => {
+const timestampPattern = /^(\d{4})-(\d\d)-(\d\d)T\d\d:\d\d:\d\d(?:\.(\d+))?(?:Z|[+-]\d\d:?\d\d)$/i;
+const nsPerMs = 1_000_000n;
+// Keep the full resource keys private. Equality and change direction are safe to expose.
 const captureResources = new WeakMap();
 
-function sameResourceCoverage(before, after, method, endpoint) {
+function compareResourceEvidence(before, after, method, endpoint) {
   const key = method + ' ' + endpoint;
   const initial = captureResources.get(before)?.get(key);
   const current = captureResources.get(after)?.get(key);
   if (!initial || !current) throw new TypeError('Expected original analysis results with shared resource coverage.');
-  if (initial.size !== current.size) return false;
-  for (const [url, hadSuccess] of initial) {
-    if (current.get(url) !== hadSuccess) return false;
+  if (initial.size !== current.size) return null;
+  let rises = false;
+  let falls = false;
+  let possibleRise = false;
+  let imprecise = false;
+  for (const [resource, left] of initial) {
+    const right = current.get(resource);
+    if (!right || !left.comparable || !right.comparable || left.success !== right.success) return null;
+    rises ||= right.repeats > left.repeats || right.overlaps > left.overlaps + left.unknown;
+    falls ||= right.repeats < left.repeats || left.overlaps > right.overlaps + right.unknown;
+    possibleRise ||= right.overlaps + right.unknown > left.overlaps;
+    imprecise ||= Boolean(left.unknown || right.unknown);
   }
-  return true;
+  return { rises, falls, possibleRise, imprecise };
+}
+
+function sameResourceCoverage(before, after, method, endpoint) {
+  return compareResourceEvidence(before, after, method, endpoint) !== null;
+}
+
+function timestampNs(value) {
+  const parts = timestampPattern.exec(value);
+  if (!parts) return null;
+  const year = Number(parts[1]), month = Number(parts[2]), day = Number(parts[3]);
+  const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+  const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+  if (day < 1 || day > days[month - 1] || month < 1 || month > 12) return null;
+  const fraction = parts[4] ?? '';
+  if (/[1-9]/.test(fraction.slice(9))) return null;
+  if (value.slice(11,13) === '24' && /[1-9]/.test(fraction)) return null;
+  const ms = Date.parse(value);
+  if (!Number.isFinite(ms)) return null;
+  // Date.parse truncates to ms. Preserve six more decimal places for micro/nanosecond HARs.
+  const extra = fraction.slice(3, 9).padEnd(6, '0');
+  return BigInt(ms) * nsPerMs + BigInt(extra);
+}
+
+function compareTime(a, b) {
+  if (a.start < b.start) return -1;
+  if (a.start > b.start) return 1;
+  return a.index - b.index;
+}
+
+function durationNs(ms) {
+  if (Number.isInteger(ms)) return BigInt(ms) * nsPerMs;
+  const ns = ms * 1e6;
+  if (Number.isSafeInteger(ns) && ns > 0) return BigInt(ns);
+  // Starts land on the ns grid. Round an interval's open end upwards so a
+  // positive fraction of a nanosecond still overlaps a simultaneous start.
+  const [mantissa, exponent = '0'] = String(ms).split('e');
+  const [integer, fraction = ''] = mantissa.split('.');
+  const coefficient = BigInt(integer + fraction);
+  const shift = 6 + Number(exponent) - fraction.length;
+  if (shift >= 0) return coefficient * 10n ** BigInt(shift);
+  const divisor = 10n ** BigInt(-shift);
+  return (coefficient + divisor - 1n) / divisor;
 }
 
 function pairsForIdentity(items, headers) {
@@ -430,41 +500,58 @@ function initiatorLocation(initiator) {
   return initiator?.type === 'parser' ? sourceLocation(initiator) : undefined;
 }
 
-function variesOnTraceparent(headers) {
-  if (headers === undefined) return false;
-  // Invalid Vary metadata cannot establish that dropping the header is safe.
-  if (!Array.isArray(headers)) return true;
-  return headers.some(header => {
-    if (typeof header?.name !== 'string') return true;
-    if (header.name.toLowerCase() !== 'vary') return false;
-    return typeof header.value !== 'string' ||
-      header.value.split(',').some(field => ['traceparent', '*'].includes(field.trim().toLowerCase()));
-  });
+const defaultVariantFields = new Set(['accept', 'accept-language', 'authorization', 'proxy-authorization', 'cookie', 'range']);
+const fieldName = /^[!#$%&'*+.^_`|~0-9a-z-]+$/i;
+
+function varyFields(headers) {
+  if (headers === undefined) return [];
+  if (!Array.isArray(headers)) return null;
+  const vary = new Set();
+  for (const header of headers) {
+    if (typeof header?.name !== 'string') return null;
+    if (header.name.toLowerCase() !== 'vary') continue;
+    if (typeof header.value !== 'string') return null;
+    for (const token of header.value.split(',')) {
+      const name = token.trim().toLowerCase();
+      if (name === '*' || !fieldName.test(name)) return null;
+      vary.add(name);
+    }
+  }
+  return [...vary].sort();
 }
 
 function parseRequest(entry, index) {
   const request = entry?.request;
-  if (request?.method !== 'GET' && request?.method !== 'HEAD') return null;
-  if (entry.pageref !== undefined && typeof entry.pageref !== 'string') return null;
-  if (request.postData != null || request.bodySize > 0) return null;
-  if (typeof request.url !== 'string' || typeof entry.startedDateTime !== 'string') return null;
-  if (!timestampPattern.test(entry.startedDateTime)) return null;
-  const start = Date.parse(entry.startedDateTime);
-  if (!Number.isFinite(start)) return null;
-
+  // null is a deliberate scope exclusion; undefined means the row could not be audited.
+  if (typeof request?.method !== 'string' || !request.method) return undefined;
+  if (request.method !== 'GET' && request.method !== 'HEAD') return null;
+  if (request.postData != null || (Number.isSafeInteger(request.bodySize) && request.bodySize > 0)) return null;
+  if (typeof request.url !== 'string') return undefined;
+  const scheme = /^([a-z][a-z\d+.-]*):/i.exec(request.url.trim())?.[1].toLowerCase();
+  if (scheme && scheme !== 'http' && scheme !== 'https') return null;
   let url;
   try {
     url = new URL(request.url);
   } catch {
-    return null;
+    return undefined;
   }
   if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
+  if (request.bodySize != null && (!Number.isSafeInteger(request.bodySize) || request.bodySize < -1)) return undefined;
   url.hash = '';
   const headers = pairsForIdentity(request.headers, true);
+  if (headers === null) return undefined;
+  for (const [name, value] of headers ?? []) {
+    if (name === 'transfer-encoding') return null;
+    if (name !== 'content-length') continue;
+    const length = value.trim();
+    if (!/^\d+$/.test(length)) return undefined;
+    if (!/^0+$/.test(length)) return null;
+  }
   const cookies = pairsForIdentity(request.cookies, false);
-  if (headers === null || cookies === null) return null;
-  if (headers?.some(([name, value]) => name === 'transfer-encoding' ||
-      (name === 'content-length' && !/^0+$/.test(value.trim())))) return null;
+  if (cookies === null || (entry.pageref !== undefined && typeof entry.pageref !== 'string')) return undefined;
+  if (typeof entry.startedDateTime !== 'string') return undefined;
+  const start = timestampNs(entry.startedDateTime);
+  if (start === null) return undefined;
 
   const response = entry.response;
   const status = response?.status;
@@ -473,12 +560,16 @@ function parseRequest(entry, index) {
   const key = fields => JSON.stringify([entry.pageref, request.method, url.href, fields, cookies]);
   const identity = key(headers);
   let traceIdentity = identity;
-  const protectedVary = variesOnTraceparent(response?.headers);
+  const vary = varyFields(response?.headers);
+  const protectedVary = vary === null || vary.includes('traceparent');
   const hasTrace = headers?.some(([name]) => name === 'traceparent');
   if (protectedVary) traceIdentity = 'vary ' + identity;
   else if (hasTrace) traceIdentity = key(headers.filter(([name]) => name !== 'traceparent'));
   return {
-    identity, traceIdentity, relaxedTrace: hasTrace && !protectedVary, url: url.href,
+    identity, traceIdentity, relaxedTrace: hasTrace && !protectedVary,
+    resourceKey: JSON.stringify([url.href, vary, cookies,
+      headers?.filter(([name]) => defaultVariantFields.has(name) || vary?.includes(name))]),
+    comparable: vary !== null,
     method: request.method,
     endpoint: url.origin + url.pathname,
     initiator: initiatorLocation(entry._initiator),
@@ -495,8 +586,8 @@ function parseRequest(entry, index) {
 
 // A strict capture is ambiguous when a trace header is the sole difference
 // between otherwise matching calls inside the user's selected time window.
-function hasTraceSplit(byIdentity, traceCandidates, windowMs) {
-  if (!traceCandidates.size) return false;
+function traceAmbiguity(byIdentity, traceCandidates, windowNs) {
+  if (!traceCandidates.size) return {};
   const candidates = new Map();
   for (const records of byIdentity.values()) {
     for (const record of records) {
@@ -505,14 +596,33 @@ function hasTraceSplit(byIdentity, traceCandidates, windowMs) {
       candidates.get(record.traceIdentity).push(record);
     }
   }
+  let traceSplit = false;
   for (const records of candidates.values()) {
-    records.sort((a, b) => a.start - b.start || a.index - b.index);
-    for (let i = 1; i < records.length; i++) {
-      if (records[i].identity !== records[i - 1].identity &&
-          records[i].start - records[i - 1].start <= windowMs) return true;
+    records.sort(compareTime);
+    let previous = null;
+    let latestEnd = records[0].start;
+    let unknownPriorEnd = false;
+    for (const row of records) {
+      if (!previous || row.start - previous.start > windowNs) {
+        latestEnd = row.start;
+        unknownPriorEnd = false;
+      } else if (previous.identity !== row.identity) {
+        traceSplit = true;
+      }
+      // Only an overlap that strict grouping could not already see matters to an
+      // overlap-only budget. Known disjoint spans can still differ in repeat count.
+      if (!row.possibleStrictOverlap && (row.start < latestEnd || unknownPriorEnd)) {
+        return { traceSplit: true, traceOverlapSplit: true };
+      }
+      if (row.durationMs === null) unknownPriorEnd = true;
+      else {
+        const end = row.start + durationNs(row.durationMs);
+        if (end > latestEnd) latestEnd = end;
+      }
+      previous = row;
     }
   }
-  return false;
+  return traceSplit ? { traceSplit: true } : {};
 }
 
 function summarizeCluster(records, begin, end) {
@@ -521,24 +631,41 @@ function summarizeCluster(records, begin, end) {
   const group = {
     id: '', method: first.method, endpoint: first.endpoint, count, repeatCount: count - 1,
     overlapCount: 0, repeatBytes: 0, unknownByteCount: 0, cacheCount: 0,
-    spanMs: records[end - 1].start - first.start, requests: [],
+    spanMs: Number(records[end - 1].start - first.start) / 1e6, requests: [],
   };
-  let latestKnownEnd = -Infinity;
+  let latestKnownEnd = first.start;
+  let earlierDurationMissing = false;
+  let unknownOverlaps = 0;
   for (let i = begin; i < end; i++) {
     const { start, durationMs, status, bytes, cache } = records[i];
-    const offsetMs = start - first.start;
-    if (offsetMs < latestKnownEnd) group.overlapCount++;
-    if (durationMs !== null) latestKnownEnd = Math.max(latestKnownEnd, offsetMs + durationMs);
+    const offsetMs = Number(start - first.start) / 1e6;
+    const overlaps = start < latestKnownEnd;
+    const unknownOverlap = !overlaps && earlierDurationMissing;
+    records[i].possibleStrictOverlap = overlaps || unknownOverlap;
+    if (overlaps) group.overlapCount++;
+    if (unknownOverlap) unknownOverlaps++;
+    if (durationMs === null) earlierDurationMissing = true;
+    else {
+      const endTime = start + durationNs(durationMs);
+      if (endTime > latestKnownEnd) latestKnownEnd = endTime;
+    }
     if (i > begin) {
       if (bytes === null) group.unknownByteCount++;
       else group.repeatBytes += bytes;
+      const stats = records[i].resourceStats;
+      stats.repeats++;
+      if (overlaps) stats.overlaps++;
+      if (unknownOverlap) stats.unknown++;
     }
     if (cache) group.cacheCount++;
     const request = { offsetMs, durationMs, status, bytes, cache };
+    if (overlaps) request.overlap = true;
+    if (unknownOverlap) request.overlapUnknown = true;
     if (records[i].initiator) request.initiator = records[i].initiator;
     group.requests.push(request);
   }
-  return { group, firstStart: first.start, firstIndex: first.index };
+  if (unknownOverlaps) group.unknownOverlapCount = unknownOverlaps;
+  return { group, start: first.start, index: first.index };
 }
 
 /** Find nearby requests that match on the fields actually present in a HAR capture. */
@@ -549,11 +676,14 @@ function analyzeHar(har, { windowMs = 5000, ignoreTraceparent = false } = {}) {
   const entries = har?.log?.entries;
   if (!Array.isArray(entries)) throw new TypeError('Expected a HAR object with a log.entries array.');
   const byIdentity = new Map();
+  const windowNs = BigInt(windowMs) * nsPerMs;
   const resources = new Map();
   const traceCandidates = new Set();
   let eligibleRequests = 0;
+  let unusableEntries = 0;
   for (let i = 0; i < entries.length; i++) {
     const row = parseRequest(entries[i], i);
+    if (row === undefined) unusableEntries++;
     if (!row) continue;
     const identity = ignoreTraceparent ? row.traceIdentity : row.identity;
     if (!byIdentity.has(identity)) byIdentity.set(identity, []);
@@ -563,7 +693,11 @@ function analyzeHar(har, { windowMs = 5000, ignoreTraceparent = false } = {}) {
     if (!resources.has(key)) resources.set(key, new Map());
     const urls = resources.get(key);
     const successful = (row.status >= 200 && row.status < 300) || row.status === 304;
-    urls.set(row.url, successful || urls.get(row.url) === true);
+    if (!urls.has(row.resourceKey)) {
+      urls.set(row.resourceKey, { comparable: row.comparable, success: false, repeats: 0, overlaps: 0, unknown: 0 });
+    }
+    row.resourceStats = urls.get(row.resourceKey);
+    row.resourceStats.success ||= successful;
     eligibleRequests++;
   }
 
@@ -578,20 +712,21 @@ function analyzeHar(har, { windowMs = 5000, ignoreTraceparent = false } = {}) {
     if (route) route.count += records.length;
     else routeCoverage.set(key, { method, endpoint, count: records.length });
     if (records.length < 2) continue;
-    records.sort((a, b) => a.start - b.start || a.index - b.index);
+    records.sort(compareTime);
     let begin = 0;
     for (let end = 1; end <= records.length; end++) {
-      if (end < records.length && records[end].start - records[end - 1].start <= windowMs) continue;
+      if (end < records.length && records[end].start - records[end - 1].start <= windowNs) continue;
       if (end - begin >= 2) clusters.push(summarizeCluster(records, begin, end));
       begin = end;
     }
   }
   clusters.sort((a, b) => b.group.repeatBytes - a.group.repeatBytes ||
-    b.group.repeatCount - a.group.repeatCount || a.firstStart - b.firstStart || a.firstIndex - b.firstIndex);
+    b.group.repeatCount - a.group.repeatCount || compareTime(a, b));
   const result = {
     windowMs, totalEntries: entries.length, eligibleRequests, skippedEntries: entries.length - eligibleRequests,
     ...(ignoreTraceparent ? { ignoreTraceparent: true } : {}),
-    ...(hasTraceSplit(byIdentity, traceCandidates, windowMs) ? { traceSplit: true } : {}),
+    ...(unusableEntries ? { unusableEntries } : {}),
+    ...traceAmbiguity(byIdentity, traceCandidates, windowNs),
     routes: [...routeCoverage.values()], groups: [],
     repeatCount: 0, overlapCount: 0, repeatBytes: 0, unknownByteCount: 0,
   };
@@ -601,13 +736,14 @@ function analyzeHar(har, { windowMs = 5000, ignoreTraceparent = false } = {}) {
     result.groups.push(group);
     result.repeatCount += group.repeatCount;
     result.overlapCount += group.overlapCount;
+    if (group.unknownOverlapCount) result.unknownOverlapCount = (result.unknownOverlapCount ?? 0) + group.unknownOverlapCount;
     result.repeatBytes += group.repeatBytes;
     result.unknownByteCount += group.unknownByteCount;
   }
   return result;
 }
 
-return { analyzeHar, sameResourceCoverage };
+return { analyzeHar, compareResourceEvidence };
 })();
 
 const { demoHar, fixedDemoHar } = (() => {
@@ -691,6 +827,36 @@ const fixedDemoHar = {
 return { demoHar, fixedDemoHar };
 })();
 
+const { refineTraces } = (() => {
+// Analysis fields from the recorded Refine pair in examples/refine-7132.
+// Constant request headers are omitted from this small offline replay.
+function recordedGet(startedDateTime, time, span) {
+  return {
+    startedDateTime,
+    time,
+    request: {
+      method: 'GET',
+      url: 'http://127.0.0.1:53754/api/posts',
+      headers: [{ name: 'traceparent', value: '00-0123456789abcdef0123456789abcdef-' + span + '-01' }],
+      cookies: [],
+    },
+    response: { status: 200, _transferSize: 229, headers: [] },
+  };
+}
+
+const refineTraces = {
+  before: { log: { entries: [
+    recordedGet('2026-11-20T16:09:57.911Z', 262.15, '0000000000000001'),
+  ] } },
+  after: { log: { entries: [
+    recordedGet('2026-11-20T16:09:58.957Z', 263.567, '0000000000000001'),
+    recordedGet('2026-11-20T16:09:58.958Z', 264.781, '0000000000000002'),
+  ] } },
+};
+
+return { refineTraces };
+})();
+
 const { formatMarkdown } = (() => {
 // Public reports use an allowlist. Future diagnostic fields remain local by default.
 function publicReport(result, { includeEndpoints = false } = {}) {
@@ -698,7 +864,10 @@ function publicReport(result, { includeEndpoints = false } = {}) {
   return {
     schemaVersion: 1, windowMs, totalEntries, eligibleRequests, skippedEntries,
     ignoreTraceparent: result.ignoreTraceparent === true, traceSplit: result.traceSplit === true,
+    ...(result.traceOverlapSplit ? { traceOverlapSplit: true } : {}),
+    ...(result.unusableEntries ? { unusableEntries: result.unusableEntries } : {}),
     repeatCount, overlapCount, repeatBytes, unknownByteCount,
+    unknownOverlapCount: result.unknownOverlapCount ?? 0,
     groups: result.groups.map(group => ({
       id: group.id,
       method: group.method,
@@ -706,12 +875,15 @@ function publicReport(result, { includeEndpoints = false } = {}) {
       count: group.count,
       repeatCount: group.repeatCount,
       overlapCount: group.overlapCount,
+      unknownOverlapCount: group.unknownOverlapCount ?? 0,
       repeatBytes: group.repeatBytes,
       unknownByteCount: group.unknownByteCount,
       cacheCount: group.cacheCount,
       spanMs: group.spanMs,
-      requests: group.requests.map(({ offsetMs, durationMs, status, bytes, cache }) => ({
+      requests: group.requests.map(({ offsetMs, durationMs, status, bytes, cache, overlap, overlapUnknown }) => ({
         offsetMs, durationMs, status, bytes, cache,
+        ...(overlap ? { overlap: true } : {}),
+        ...(overlapUnknown ? { overlapUnknown: true } : {}),
       })),
     })),
   };
@@ -734,6 +906,12 @@ function formatMarkdown(result, options = {}) {
     `Known transfer on repeats: **${r.repeatBytes} bytes**. Repeats with unknown transfer size: ${r.unknownByteCount}.`,
   ];
   if (r.ignoreTraceparent) lines.push('', 'Matching ignored traceparent unless the response declared it in Vary or declared Vary: *.');
+  if (r.unusableEntries) {
+    lines.push('', `Malformed capture entries excluded from analysis: ${r.unusableEntries}. Export a fresh capture to check those requests.`);
+  }
+  if (r.unknownOverlapCount) {
+    lines.push('', `Repeats with indeterminate overlap due to missing durations: ${r.unknownOverlapCount}.`);
+  }
   if (r.traceSplit) {
     lines.push('', 'Traceparent values split otherwise matching requests within the repeat window. Run again with `--ignore-traceparent` to inspect them together.');
   }
@@ -757,7 +935,7 @@ const { compareResults, formatComparisonMarkdown } = (() => {
 
 
 // Repeats are detected inside each capture before matching aggregate route metrics.
-const stateOrder = ['increased', 'mixed', 'coverage-changed', 'candidate-only', 'reduced', 'baseline-only', 'unchanged'];
+const stateOrder = ['increased', 'mixed', 'timing-unknown', 'coverage-changed', 'candidate-only', 'reduced', 'baseline-only', 'unchanged'];
 
 function routeKey(method, endpoint) {
   return method + ' ' + endpoint;
@@ -780,21 +958,26 @@ function indexRoutes(result) {
     if (!route) throw new TypeError('A repeated group has no matching route coverage.');
     route.metrics.repeatCount += group.repeatCount;
     route.metrics.overlapCount += group.overlapCount;
+    if (group.unknownOverlapCount) {
+      route.metrics.unknownOverlapCount = (route.metrics.unknownOverlapCount ?? 0) + group.unknownOverlapCount;
+    }
     route.metrics.repeatBytes += group.repeatBytes;
     route.metrics.unknownByteCount += group.unknownByteCount;
   }
   return index;
 }
 
-function classify(repeats, overlaps) {
-  if (repeats === 0 && overlaps === 0) return 'unchanged';
-  if (repeats <= 0 && overlaps <= 0) return 'reduced';
-  if (repeats >= 0 && overlaps >= 0) return 'increased';
-  return 'mixed';
+function classify(evidence) {
+  if (evidence.rises && evidence.falls) return 'mixed';
+  if (evidence.rises) return 'increased';
+  if (evidence.imprecise && (evidence.possibleRise || !evidence.falls)) return 'timing-unknown';
+  return evidence.falls ? 'reduced' : 'unchanged';
 }
 
-function captureTotals({ eligibleRequests, repeatCount, overlapCount, repeatBytes, unknownByteCount, traceSplit, ignoreTraceparent }) {
+function captureTotals({ eligibleRequests, unusableEntries, repeatCount, overlapCount, unknownOverlapCount, repeatBytes, unknownByteCount, traceSplit, traceOverlapSplit, ignoreTraceparent }) {
   return { eligibleRequests, repeatCount, overlapCount, repeatBytes, unknownByteCount,
+    ...(unusableEntries ? { unusableEntries } : {}), ...(traceOverlapSplit ? { traceOverlapSplit: true } : {}),
+    ...(unknownOverlapCount ? { unknownOverlapCount } : {}),
     ...(traceSplit ? { traceSplit: true } : {}), ...(ignoreTraceparent ? { ignoreTraceparent: true } : {}) };
 }
 
@@ -816,19 +999,20 @@ function compareResults(before, after) {
     const right = current?.metrics ?? measurements();
     if (!left.repeatCount && !right.repeatCount) continue;
     const { method, endpoint } = initial ?? current;
-    const comparable = initial && current && sameResourceCoverage(before, after, method, endpoint);
-    const repeatDelta = comparable ? right.repeatCount - left.repeatCount : null;
-    const overlapDelta = comparable ? right.overlapCount - left.overlapCount : null;
-    const byteDelta = comparable && left.unknownByteCount === 0 && right.unknownByteCount === 0
+    const evidence = initial && current && compareResourceEvidence(before, after, method, endpoint);
+    const repeatDelta = evidence ? right.repeatCount - left.repeatCount : null;
+    const overlapDelta = evidence && !evidence.imprecise ? right.overlapCount - left.overlapCount : null;
+    const byteDelta = evidence && left.unknownByteCount === 0 && right.unknownByteCount === 0
       ? right.repeatBytes - left.repeatBytes : null;
     let state;
     if (!initial) state = 'candidate-only';
     else if (!current) state = 'baseline-only';
-    else if (!comparable) state = 'coverage-changed';
-    else state = classify(repeatDelta, overlapDelta);
+    else if (!evidence) state = 'coverage-changed';
+    else state = classify(evidence);
     rows.push({ id: '', method, endpoint, state, before: left, after: right, repeatDelta, overlapDelta, byteDelta });
-    const countKey = { 'candidate-only': 'candidateOnly', 'baseline-only': 'baselineOnly', 'coverage-changed': 'coverageChanged' }[state] ?? state;
-    counts[countKey]++;
+    const countKey = { 'candidate-only': 'candidateOnly', 'baseline-only': 'baselineOnly',
+      'coverage-changed': 'coverageChanged', 'timing-unknown': 'timingUnknown' }[state] ?? state;
+    counts[countKey] = (counts[countKey] ?? 0) + 1;
   }
   rows.sort((a, b) => {
     const priority = stateOrder.indexOf(a.state) - stateOrder.indexOf(b.state) ||
@@ -843,19 +1027,21 @@ function compareResults(before, after) {
   return { windowMs: before.windowMs, before: captureTotals(before), after: captureTotals(after), coverage, rows, counts };
 }
 
-function publicMeasures({ requests, repeatCount, overlapCount, repeatBytes, unknownByteCount }) {
-  return { requests, repeatCount, overlapCount, repeatBytes, unknownByteCount };
+function publicMeasures({ requests, repeatCount, overlapCount, unknownOverlapCount, repeatBytes, unknownByteCount }) {
+  return { requests, repeatCount, overlapCount, repeatBytes, unknownByteCount,
+    ...(unknownOverlapCount ? { unknownOverlapCount } : {}) };
 }
 
 function publicComparison(comparison, { includeEndpoints = false } = {}) {
-  const { reduced, increased, mixed, unchanged, baselineOnly, candidateOnly, coverageChanged } = comparison.counts;
+  const { reduced, increased, mixed, unchanged, baselineOnly, candidateOnly, coverageChanged, timingUnknown } = comparison.counts;
   const { beforeRoutes, afterRoutes, sharedRoutes } = comparison.coverage;
   return {
     schemaVersion: 1,
     windowMs: comparison.windowMs,
     before: captureTotals(comparison.before),
     after: captureTotals(comparison.after),
-    counts: { reduced, increased, mixed, unchanged, baselineOnly, candidateOnly, coverageChanged },
+    counts: { reduced, increased, mixed, unchanged, baselineOnly, candidateOnly, coverageChanged,
+      ...(timingUnknown ? { timingUnknown } : {}) },
     coverage: { beforeRoutes, afterRoutes, sharedRoutes },
     rows: comparison.rows.map(row => ({
       id: row.id, method: row.method, state: row.state,
@@ -883,6 +1069,12 @@ function formatComparisonMarkdown(comparison, options = {}) {
   for (const [label, snapshot] of [['Baseline', before], ['Candidate', after]]) {
     lines.push(`| ${label} | ${snapshot.eligibleRequests} | ${snapshot.repeatCount} | ${snapshot.overlapCount} | ${snapshot.repeatBytes} | ${snapshot.unknownByteCount} |`);
   }
+  if (before.unknownOverlapCount || after.unknownOverlapCount) {
+    lines.push('', `Missing durations leave ${before.unknownOverlapCount ?? 0} baseline and ${after.unknownOverlapCount ?? 0} candidate repeat overlaps undecided. Overlap counts show confirmed occurrences.`);
+  }
+  if (before.unusableEntries || after.unusableEntries) {
+    lines.push('', `Malformed or incomplete entries omitted: ${before.unusableEntries ?? 0} baseline, ${after.unusableEntries ?? 0} candidate. Record another capture to cover those requests.`);
+  }
   if (before.ignoreTraceparent) {
     lines.push('', 'Matching ignored the traceparent request header except when protected by response Vary.');
   } else if (before.traceSplit || after.traceSplit) {
@@ -902,12 +1094,16 @@ function formatComparisonMarkdown(comparison, options = {}) {
       ? 'No repeat groups matched the strict header settings in this window.'
       : 'Neither capture contains repeated requests in this window.');
   }
-  lines.push('', 'Routes combine calls with the same method, origin and path. Compare captures of the same user action. Deltas require the same set of full URLs and matching successful-response coverage (HTTP 2xx or 304) for those URLs. Byte deltas also require a known transfer size for every repeat.');
+  if (rows.some(row => row.state === 'mixed')) {
+    lines.push('', 'Mixed means at least one metric or resource variant increased while another decreased. Opposing changes can cancel in the route totals.');
+  }
+  lines.push('', 'Compare captures of the same action. Comparable routes must cover the same exact URLs, recorded credential and representation variants, and successful-response availability (HTTP 2xx or 304). A wildcard or malformed Vary prevents a comparison. Overlap deltas require complete overlap evidence. Byte deltas require known transfer sizes.');
   return lines.join('\n') + '\n';
 }
 
 return { compareResults, formatComparisonMarkdown };
 })();
+
 
 
 
@@ -922,6 +1118,8 @@ return { compareResults, formatComparisonMarkdown };
     return element;
   };
   const number = new Intl.NumberFormat('en', { maximumFractionDigits: 1 });
+  const quantity = (count, singular, plural = singular + 's') =>
+    number.format(count) + ' ' + (count === 1 ? singular : plural);
   const size = bytes => {
     if (bytes == null) return 'Unknown';
     const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
@@ -933,7 +1131,8 @@ return { compareResults, formatComparisonMarkdown };
     }
     return number.format(scaled) + ' ' + units[unit];
   };
-  const time = ms => ms == null ? 'Unknown' : number.format(ms) + ' ms';
+  const durationNumber = new Intl.NumberFormat('en', { maximumFractionDigits: 3 });
+  const time = ms => ms == null ? 'Unknown' : ms > 0 && ms < 0.001 ? '<0.001 ms' : durationNumber.format(ms) + ' ms';
   const parts = endpoint => {
     try {
       const url = new URL(endpoint);
@@ -948,8 +1147,15 @@ return { compareResults, formatComparisonMarkdown };
     return block;
   };
   const message = text => {
+    get('manual-copy').hidden = true;
+    get('manual-copy').value = '';
     get('message').textContent = text;
     get('message').hidden = !text;
+  };
+  const announce = text => { get('update-status').textContent = text; };
+  const decodeCapture = async file => {
+    const raw = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer());
+    return JSON.parse(raw);
   };
 
   let currentHar;
@@ -960,16 +1166,37 @@ return { compareResults, formatComparisonMarkdown };
   let visibleGroups = 30;
   let requestPage = 0;
   let readTicket = 0;
+  let reading = false;
   let copyTicket = 0;
   let mode = 'inspect';
   let pair = { before: null, after: null };
-  let demoPair = true;
+  let pairExample = 'storefront';
   let comparison;
   let visibleRoutes = 40;
   const sides = ['before', 'after'];
   const pairReads = { before: 0, after: 0 };
+  const pairReading = { before: false, after: false };
+  const pairMessages = { before: '', after: '' };
   const pageSize = 15;
   const filters = document.querySelectorAll('[data-filter]');
+
+  function updateCopyControl() {
+    get('copy-report').disabled = mode === 'compare'
+      ? !comparison || pairReading.before || pairReading.after
+      : reading;
+  }
+
+  function pairMessage(side, value) {
+    pairMessages[side] = value;
+    message(sides.map(name => pairMessages[name]).filter(Boolean).join(' '));
+  }
+
+  function overlapRange(stats) {
+    const confirmed = number.format(stats.overlapCount);
+    return stats.unknownOverlapCount
+      ? confirmed + '–' + number.format(stats.overlapCount + stats.unknownOverlapCount)
+      : confirmed;
+  }
 
   function showTraceNote(note, ignored, split) {
     note.hidden = !ignored && !split;
@@ -987,12 +1214,21 @@ return { compareResults, formatComparisonMarkdown };
 
   function showSummary() {
     showTraceNote(get('trace-note'), get('inspect-ignore-traceparent').checked, result.traceSplit);
-    get('source-detail').textContent = number.format(result.totalEntries) + ' entries · ' + number.format(result.eligibleRequests) + ' eligible';
+    get('source-detail').textContent = quantity(result.totalEntries, 'entry', 'entries') + ' · ' + number.format(result.eligibleRequests) + ' eligible';
     get('metric-groups').textContent = number.format(result.groups.length);
     get('metric-repeats').textContent = number.format(result.repeatCount);
-    get('metric-overlap').textContent = number.format(result.overlapCount);
-    const [value, unit] = size(result.repeatBytes).split(' ');
-    get('metric-bytes').replaceChildren(document.createTextNode(value), make('small', '', unit));
+    get('metric-overlap').textContent = overlapRange(result);
+    const transfer = transferTotal(result);
+    const lastSpace = transfer.lastIndexOf(' ');
+    get('metric-bytes').replaceChildren(...(lastSpace < 0 ? [transfer] : [
+      document.createTextNode(transfer.slice(0, lastSpace)), make('small', '', transfer.slice(lastSpace + 1)),
+    ]));
+    get('timing-note').hidden = !result.unknownOverlapCount;
+    get('timing-note').textContent = result.unknownOverlapCount
+      ? 'Missing request durations leave ' + quantity(result.unknownOverlapCount, 'possible overlap') + ' unresolved.' : '';
+    get('input-note').hidden = !result.unusableEntries;
+    get('input-note').textContent = result.unusableEntries
+      ? 'Incomplete input: ' + quantity(result.unusableEntries, 'potentially eligible entry', 'potentially eligible entries') + ' could not be read.' : '';
     get('byte-note').hidden = !result.unknownByteCount;
     const unknown = result.unknownByteCount;
     get('byte-note').textContent = 'Transfer total excludes ' + number.format(unknown) + (unknown === 1 ? ' repeat' : ' repeats') + ' with unknown size.';
@@ -1019,21 +1255,23 @@ return { compareResults, formatComparisonMarkdown };
       const first = make('span', 'group-first');
       first.append(make('span', 'method', group.method), make('span', 'group-path', path));
       const meta = make('span', 'group-meta');
-      const count = number.format(group.count) + ' requests';
-      meta.append(make('span', '', count), make('span', '', size(group.repeatBytes) + (group.unknownByteCount ? ' + unknown' : '')));
+      const count = group.id + ' · ' + number.format(group.count) + ' requests';
+      meta.append(make('span', '', count), make('span', '', transferTotal(group)));
       row.append(first, meta);
       row.addEventListener('click', () => {
         currentId = group.id;
         requestPage = 0;
         list.querySelectorAll('.group-row').forEach(button => button.setAttribute('aria-pressed', String(button === row)));
         showInspector(group);
+        announce('Showing request timeline for ' + group.id + '.');
       });
       list.append(row);
     }
     if (!displayed.length) {
       list.append(filter === 'all'
-        ? empty('No repeated requests', 'Try a wider repeat window or inspect another capture.')
-        : empty('No overlapping groups', 'Select All groups to inspect sequential repeats.'));
+        ? empty(result.traceSplit ? 'No strict repeat groups' : 'No repeated requests',
+          result.traceSplit ? 'Trace headers differ. Enable Ignore traceparent to recheck.' : 'Try a wider repeat window or inspect another capture.')
+        : empty('No confirmed overlapping groups', 'Select All groups to inspect the other requests.'));
     }
     get('more-groups').hidden = displayed.length >= matching.length;
     showInspector(displayed.find(group => group.id === currentId));
@@ -1055,8 +1293,10 @@ return { compareResults, formatComparisonMarkdown };
     plot.setAttribute('aria-hidden', 'true');
     const head = make('div', 'plot-head');
     const legend = make('div', 'legend');
-    for (const label of ['Request', 'Overlap']) {
+    const labels = group.unknownOverlapCount ? ['Request', 'Overlap', 'Uncertain'] : ['Request', 'Overlap'];
+    for (const label of labels) {
       const key = make('span');
+      key.className = 'key-' + label.toLowerCase();
       key.append(make('i'), document.createTextNode(label));
       legend.append(key);
     }
@@ -1086,16 +1326,14 @@ return { compareResults, formatComparisonMarkdown };
     const limit = Math.max(1, group.requests.reduce((stop, request) => Math.max(stop, request.offsetMs + (request.durationMs ?? 0)), 0));
     const firstIndex = requestPage * pageSize;
     const lastIndex = Math.min(group.requests.length, firstIndex + pageSize);
-    let previousEnd = -1;
-    for (let index = 0; index < lastIndex; index++) {
+    for (let index = firstIndex; index < lastIndex; index++) {
       const request = group.requests[index];
-      const overlapping = request.offsetMs < previousEnd;
-      previousEnd = Math.max(previousEnd, request.offsetMs + (request.durationMs ?? 0));
-      if (index < firstIndex) continue;
+      const overlapping = request.overlap;
       const label = '#' + (index + 1);
       const plotRow = make('div', 'plot-row');
       const track = make('div', 'track');
-      const bar = make('i', 'bar' + (overlapping ? ' is-overlap' : '') + (request.durationMs == null ? ' unknown' : ''));
+      const bar = make('i', 'bar' + (request.overlapUnknown ? ' uncertain' : overlapping ? ' is-overlap' : '') +
+        (request.durationMs == null ? ' unknown' : ''));
       bar.style.left = 'min(' + (100 * request.offsetMs / limit) + '%, calc(100% - 3px))';
       if (request.durationMs != null) bar.style.width = (100 * request.durationMs / limit) + '%';
       track.append(bar);
@@ -1103,10 +1341,16 @@ return { compareResults, formatComparisonMarkdown };
       plot.append(plotRow);
       const row = make('tr');
       const req = make('td', '', label);
-      if (overlapping) req.append(make('span', 'sr-only', ' overlapping'));
+      if (request.overlapUnknown) req.append(make('span', 'sr-only', ' overlap uncertain'));
+      else if (overlapping) req.append(make('span', 'sr-only', ' overlapping'));
       const transfer = make('td', '', size(request.bytes));
       if (request.cache) transfer.append(make('span', 'cached', request.status === 304 ? 'revalidated' : 'cached'));
-      row.append(req, make('td', '', time(request.offsetMs)), make('td', '', time(request.durationMs)), make('td', '', request.status ?? 'Unknown'), transfer);
+      const status = make('td', '', request.status === 0 ? '—' : request.status ?? 'Unknown');
+      if (request.status === 0) {
+        status.title = 'No HTTP response status recorded';
+        status.append(make('span', 'sr-only', ' No HTTP response status recorded'));
+      }
+      row.append(req, make('td', '', time(request.offsetMs)), make('td', '', time(request.durationMs)), status, transfer);
       if (hasSource) {
         const source = request.initiator;
         const cell = make('td', 'call-site');
@@ -1139,7 +1383,10 @@ return { compareResults, formatComparisonMarkdown };
         button.addEventListener('click', () => {
           requestPage += delta;
           showInspector(group);
-          inspector.querySelector('.pagination button:not(:disabled)')?.focus();
+          const controls = inspector.querySelectorAll('.pagination button');
+          const sameDirection = controls[delta < 0 ? 0 : 1];
+          (sameDirection.disabled ? controls[delta < 0 ? 1 : 0] : sameDirection).focus();
+          announce('Showing requests ' + (requestPage * pageSize + 1) + ' through ' + Math.min(group.requests.length, (requestPage + 1) * pageSize) + '.');
         });
         pagination.append(button);
       }
@@ -1165,24 +1412,34 @@ return { compareResults, formatComparisonMarkdown };
     message('');
     showSummary();
     showGroups();
+    if (!isDemo) announce('Loaded ' + name + '. ' + quantity(next.groups.length, 'repeat group') + '.');
   }
 
   function useDemo() {
     readTicket++;
+    reading = false;
     useCapture(typeof demoHar === 'function' ? demoHar() : demoHar, 'Demo capture', true);
+    updateCopyControl();
   }
 
   async function readFile(file) {
     if (!file) return;
     const ticket = ++readTicket;
+    reading = true;
+    copyTicket++;
+    updateCopyControl();
     message('Reading ' + file.name + '…');
     try {
-      const raw = await file.text();
+      const har = await decodeCapture(file);
       if (ticket !== readTicket) return;
-      const har = JSON.parse(raw.replace(/^\uFEFF/, ''));
       useCapture(har, file.name, false);
     } catch {
-      if (ticket === readTicket) message('Could not open this file. Choose a JSON HAR with a log.entries array. The previous capture is still shown.');
+      if (ticket === readTicket) message('Could not open this file. Choose a UTF-8 JSON HAR with a log.entries array. Still showing ' + get('capture-name').textContent + '.');
+    } finally {
+      if (ticket === readTicket) {
+        reading = false;
+        updateCopyControl();
+      }
     }
   }
 
@@ -1204,18 +1461,18 @@ return { compareResults, formatComparisonMarkdown };
 
   function transferTotal(stats) {
     if (!stats.unknownByteCount) return size(stats.repeatBytes);
-    return stats.repeatBytes ? '≥ ' + size(stats.repeatBytes) : 'Unknown';
+    return stats.unknownByteCount < stats.repeatCount ? '≥ ' + size(stats.repeatBytes) : 'Unknown';
   }
 
   const stateLabels = {
     reduced: 'Reduced', increased: 'Increased', mixed: 'Mixed', unchanged: 'Unchanged',
-    'baseline-only': 'Before only', 'candidate-only': 'After only', 'coverage-changed': 'Coverage changed',
+    'baseline-only': 'Before only', 'candidate-only': 'After only', 'coverage-changed': 'Coverage changed', 'timing-unknown': 'Timing unknown',
   };
-  const stateCountKeys = { 'baseline-only': 'baselineOnly', 'candidate-only': 'candidateOnly', 'coverage-changed': 'coverageChanged' };
+  const stateCountKeys = { 'baseline-only': 'baselineOnly', 'candidate-only': 'candidateOnly', 'coverage-changed': 'coverageChanged', 'timing-unknown': 'timingUnknown' };
   const routeColumns = [
     ['Eligible calls', stats => number.format(stats.requests)],
     ['Repeats', stats => number.format(stats.repeatCount)],
-    ['Overlaps', stats => number.format(stats.overlapCount)],
+    ['Overlaps', overlapRange],
     ['Repeat transfer', transferTotal],
   ];
 
@@ -1225,15 +1482,21 @@ return { compareResults, formatComparisonMarkdown };
     const coverage = comparison?.coverage;
     const unmatched = coverage && (coverage.sharedRoutes === 0 || coverage.sharedRoutes < Math.max(coverage.beforeRoutes, coverage.afterRoutes));
     const changed = comparison?.counts.coverageChanged;
+    const timing = comparison?.counts.timingUnknown || comparison?.before.unknownOverlapCount || comparison?.after.unknownOverlapCount;
+    const unusable = comparison?.before.unusableEntries || comparison?.after.unusableEntries;
+    const mixed = comparison?.counts.mixed;
     const note = get('coverage-note');
-    note.hidden = !unmatched && !changed;
-    note.textContent = coverage?.sharedRoutes === 0
-      ? 'Inconclusive comparison. The two captures share no eligible routes. Record the same interaction in both runs.'
-      : [
+    note.hidden = !unmatched && !changed && !timing && !mixed && !unusable;
+    note.textContent = [
+        coverage?.sharedRoutes === 0 && 'Inconclusive comparison. The two captures share no eligible routes. Record the same interaction in both runs.',
         changed && 'Coverage changed on a shared route. The requested resources or their successful responses differ between recordings. Read the counts for each capture separately.',
-        unmatched && 'Some routes were observed in only one capture.',
+        unmatched && coverage.sharedRoutes > 0 && 'Some routes were observed in only one capture.',
+        timing && 'Missing durations leave some overlaps uncertain. Ranges show confirmed through possible counts.',
+        mixed && 'Mixed means increases and decreases occurred in this route, including changes on different resources that can cancel in the totals.',
+        unusable && 'Incomplete input: some potentially eligible entries could not be read. Before: ' +
+          number.format(comparison.before.unusableEntries || 0) + '. After: ' + number.format(comparison.after.unusableEntries || 0) + '.',
       ].filter(Boolean).join(' ');
-    get('pair-coverage').textContent = coverage ? coverage.sharedRoutes + ' shared routes · ' + coverage.beforeRoutes + ' before · ' + coverage.afterRoutes + ' after' : '';
+    get('pair-coverage').textContent = coverage ? quantity(coverage.sharedRoutes, 'shared route') + ' · ' + coverage.beforeRoutes + ' before · ' + coverage.afterRoutes + ' after' : '';
     get('changes-summary').textContent = comparison ? Object.entries(stateLabels).flatMap(([state, label]) => {
       const count = comparison.counts[stateCountKeys[state] || state];
       return count ? [count + ' ' + label.toLowerCase()] : [];
@@ -1244,7 +1507,9 @@ return { compareResults, formatComparisonMarkdown };
       return;
     }
     if (!comparison.rows.length) {
-      outlet.replaceChildren(empty('Neither capture contains a repeat group', 'Try a wider repeat window or choose another pair of captures.'));
+      const split = comparison.before.traceSplit || comparison.after.traceSplit;
+      outlet.replaceChildren(empty(split ? 'No strict repeat groups' : 'Neither capture contains a repeat group',
+        split ? 'Trace headers differ. Enable Ignore traceparent to recheck.' : 'Try a wider repeat window or choose another pair of captures.'));
       return;
     }
     const table = make('table', 'compare-table');
@@ -1266,7 +1531,7 @@ return { compareResults, formatComparisonMarkdown };
       const { origin, path } = parts(route.endpoint);
       const routeName = make('span', 'route-name');
       routeName.append(make('span', 'method', route.method), make('span', '', path));
-      endpoint.append(routeName, make('span', 'route-origin', origin));
+      endpoint.append(routeName, make('span', 'route-origin', route.id + ' · ' + origin));
       const state = make('td', 'route-state');
       state.append(make('span', 'change-label ' + route.state, stateLabels[route.state]));
       tr.append(endpoint, state);
@@ -1274,7 +1539,9 @@ return { compareResults, formatComparisonMarkdown };
         const cell = make('td', 'route-value');
         const before = route.before?.requests ? format(route.before) : '—';
         const after = route.after?.requests ? format(route.after) : '—';
-        const comparable = route.repeatDelta !== null;
+        const comparable = route.repeatDelta !== null &&
+          (label !== 'Overlaps' || route.overlapDelta !== null) &&
+          (label !== 'Repeat transfer' || route.byteDelta !== null);
         cell.append(make('span', 'mobile-label', label), comparable ? transition(before, after) : observations(before, after));
         tr.append(cell);
       }
@@ -1287,10 +1554,14 @@ return { compareResults, formatComparisonMarkdown };
     for (const side of sides) {
       const input = pair[side];
       get(side + '-name').textContent = input?.name ?? 'No capture selected';
-      get(side + '-info').textContent = input ? number.format(input.result.eligibleRequests) + ' eligible requests' : 'Choose or drop a HAR here';
+      get(side + '-info').textContent = input ? quantity(input.result.eligibleRequests, 'eligible request') : 'Choose or drop a HAR here';
     }
-    get('pair-title').textContent = demoPair ? 'Demo pair' : 'Local captures';
-    get('pair-demo').hidden = demoPair;
+    get('pair-title').textContent = pairExample === 'refine' ? 'Refine #7132' : pairExample ? 'Demo pair' : 'Local captures';
+    get('page-description').textContent = pairExample === 'refine'
+      ? 'Replay list requests from Refine 4.58.0 and 5.0.6 in React 18 development Strict Mode.'
+      : 'See how repeat traffic changed across two recordings of the same action.';
+    get('pair-demo').hidden = pairExample === 'storefront';
+    get('replay-refine').hidden = pairExample === 'refine';
     comparison = pair.before && pair.after ? compareResults(pair.before.result, pair.after.result) : null;
     showTraceNote(get('pair-trace-note'), get('compare-ignore-traceparent').checked,
       pair.before?.result.traceSplit || pair.after?.result.traceSplit);
@@ -1303,13 +1574,16 @@ return { compareResults, formatComparisonMarkdown };
       for (const [label, format] of routeColumns.slice(1)) {
         const block = make('div');
         const value = make('dd');
-        const renderValues = separate ? observations : transition;
+        const uncertain = label === 'Repeat transfer' && (comparison.before.unknownByteCount || comparison.after.unknownByteCount) ||
+          label === 'Overlaps' && (comparison.before.unknownOverlapCount || comparison.after.unknownOverlapCount);
+        const incomplete = comparison.before.unusableEntries || comparison.after.unusableEntries;
+        const renderValues = separate || uncertain || incomplete || comparison.before.traceSplit || comparison.after.traceSplit ? observations : transition;
         value.append(renderValues(format(comparison.before), format(comparison.after)));
         block.append(make('dt', '', label), value);
         metrics.append(block);
       }
     }
-    get('copy-report').disabled = !comparison;
+    updateCopyControl();
     get('copy-label').textContent = 'Copy comparison';
     copyTicket++;
     showRoutes();
@@ -1321,13 +1595,28 @@ return { compareResults, formatComparisonMarkdown };
       ignoreTraceparent: get('compare-ignore-traceparent').checked,
     });
   }
-  function loadPairDemo() {
-    for (const side of sides) pairReads[side]++;
+  function resetPairReads() {
+    for (const side of sides) {
+      pairReads[side]++;
+      pairReading[side] = false;
+      pairMessages[side] = '';
+    }
+  }
+
+  function loadPairDemo(example = 'storefront') {
+    resetPairReads();
+    const refine = example === 'refine';
+    if (refine) {
+      get('compare-ignore-traceparent').checked = false;
+      get('pair-window').value = '5000';
+    }
+    const before = refine ? refineTraces.before : demoHar;
+    const after = refine ? refineTraces.after : fixedDemoHar;
     pair = {
-      before: { name: 'Storefront · original', har: demoHar, result: pairResult(demoHar) },
-      after: { name: 'Storefront · revised', har: fixedDemoHar, result: pairResult(fixedDemoHar) },
+      before: { name: refine ? 'Refine 4.58.0' : 'Storefront · original', har: before, result: pairResult(before) },
+      after: { name: refine ? 'Refine 5.0.6' : 'Storefront · revised', har: after, result: pairResult(after) },
     };
-    demoPair = true;
+    pairExample = example;
     visibleRoutes = 40;
     message('');
     showPair();
@@ -1336,21 +1625,33 @@ return { compareResults, formatComparisonMarkdown };
   async function readPairFile(side, file) {
     if (!file) return;
     const ticket = ++pairReads[side];
-    message('Reading ' + file.name + '…');
+    pairReading[side] = true;
+    copyTicket++;
+    updateCopyControl();
+    pairMessage(side, 'Reading ' + file.name + '…');
     try {
-      const raw = await file.text();
+      const har = await decodeCapture(file);
       if (ticket !== pairReads[side]) return;
-      const har = JSON.parse(raw.replace(/^\uFEFF/, ''));
       const next = { name: file.name, har, result: pairResult(har) };
       // Replacing an example starts a real pair; it never compares a personal capture to a sample automatically.
-      if (demoPair) pair = { before: null, after: null };
+      if (pairExample) pair = { before: null, after: null };
       pair[side] = next;
-      demoPair = false;
+      pairExample = null;
       visibleRoutes = 40;
-      message('');
+      if (location.hash === '#refine') history.replaceState(null, '', '#compare');
+      pairMessage(side, '');
       showPair();
+      announce('Loaded ' + file.name + ' as the ' + side + ' capture.');
     } catch {
-      if (ticket === pairReads[side]) message('Could not open the ' + side + ' capture. Choose a JSON HAR with a log.entries array.');
+      if (ticket === pairReads[side]) {
+        const prior = pair[side] ? ' Still showing ' + pair[side].name + '.' : '';
+        pairMessage(side, 'Could not open the ' + side + ' capture. Choose a UTF-8 JSON HAR with a log.entries array.' + prior);
+      }
+    } finally {
+      if (ticket === pairReads[side]) {
+        pairReading[side] = false;
+        updateCopyControl();
+      }
     }
   }
 
@@ -1358,7 +1659,8 @@ return { compareResults, formatComparisonMarkdown };
     if (mode === next) return;
     mode = next;
     readTicket++;
-    for (const side of sides) pairReads[side]++;
+    reading = false;
+    resetPairReads();
     copyTicket++;
     const compare = mode === 'compare';
     get('mode-inspect').setAttribute('aria-pressed', String(!compare));
@@ -1370,16 +1672,16 @@ return { compareResults, formatComparisonMarkdown };
     get('page-description').textContent = compare ? 'See how repeat traffic changed across two recordings of the same action.' : 'Find repeated requests in a browser network capture.';
     get('drop-hint').textContent = compare ? 'Drop a HAR onto Before or After to replace that capture.' : 'Drop a HAR anywhere to inspect it.';
     get('copy-report').title = compare ? 'Copy a Markdown comparison with anonymous route IDs' : 'Copy a Markdown report with anonymous group IDs';
-    get('copy-report').disabled = false;
+    updateCopyControl();
     get('copy-label').textContent = compare ? 'Copy comparison' : 'Copy report';
     message('');
     if (compare) {
-      if (prefillBefore && demoPair) {
+      if (prefillBefore && pairExample) {
         pair = { before: { har: currentHar, name: get('capture-name').textContent, result: pairResult(currentHar) }, after: null };
-        demoPair = false;
+        pairExample = null;
         visibleRoutes = 40;
         showPair();
-      } else if (demoPair && !pair.before) loadPairDemo();
+      } else if (pairExample && !pair.before) loadPairDemo();
       else showPair();
       prefillBefore = false;
     }
@@ -1387,11 +1689,17 @@ return { compareResults, formatComparisonMarkdown };
 
   function openMode(name) {
     switchMode(name);
-    if (location.hash !== '#' + name) location.hash = name;
+    const hash = name === 'compare' && pairExample === 'refine' ? 'refine' : name;
+    if (location.hash !== '#' + hash) location.hash = hash;
   }
   get('mode-inspect').addEventListener('click', () => openMode('inspect'));
   get('mode-compare').addEventListener('click', () => openMode('compare'));
-  window.addEventListener('hashchange', () => switchMode(location.hash === '#compare' ? 'compare' : 'inspect'));
+  function readLocation() {
+    const refine = location.hash === '#refine';
+    switchMode(refine || location.hash === '#compare' ? 'compare' : 'inspect');
+    if (refine && pairExample !== 'refine') loadPairDemo('refine');
+  }
+  window.addEventListener('hashchange', readLocation);
   for (const side of sides) {
     const input = get(side + '-input');
     get('open-' + side).addEventListener('click', () => input.click());
@@ -1400,7 +1708,16 @@ return { compareResults, formatComparisonMarkdown };
       input.value = '';
     });
   }
-  get('pair-demo').addEventListener('click', loadPairDemo);
+  get('pair-demo').addEventListener('click', () => {
+    loadPairDemo();
+    if (location.hash === '#refine') history.replaceState(null, '', '#compare');
+    get('open-before').focus();
+  });
+  get('replay-refine').addEventListener('click', () => {
+    loadPairDemo('refine');
+    if (location.hash !== '#refine') location.hash = 'refine';
+    get('compare-ignore-traceparent').focus();
+  });
   function reanalyzePair() {
     for (const side of sides) {
       if (pair[side]) pair[side].result = pairResult(pair[side].har);
@@ -1412,8 +1729,14 @@ return { compareResults, formatComparisonMarkdown };
   get('pair-window').addEventListener('change', reanalyzePair);
   get('compare-ignore-traceparent').addEventListener('change', reanalyzePair);
   get('more-routes').addEventListener('click', () => {
+    const firstNew = visibleRoutes;
     visibleRoutes += 40;
     showRoutes();
+    const row = get('route-changes').querySelectorAll('tbody th')[firstNew];
+    if (row) {
+      row.tabIndex = -1;
+      row.focus();
+    }
   });
 
   get('open-file').addEventListener('click', () => get('file-input').click());
@@ -1421,7 +1744,10 @@ return { compareResults, formatComparisonMarkdown };
     readFile(event.target.files[0]);
     event.target.value = '';
   });
-  get('load-demo').addEventListener('click', useDemo);
+  get('load-demo').addEventListener('click', () => {
+    useDemo();
+    get('open-file').focus();
+  });
   function reanalyzeInspect() {
     result = inspectResult(currentHar);
     currentId = undefined;
@@ -1429,6 +1755,7 @@ return { compareResults, formatComparisonMarkdown };
     visibleGroups = 30;
     copyTicket++;
     get('copy-label').textContent = 'Copy report';
+    message('');
     showSummary();
     showGroups();
   }
@@ -1440,8 +1767,10 @@ return { compareResults, formatComparisonMarkdown };
     showGroups();
   }));
   get('more-groups').addEventListener('click', () => {
+    const firstNew = visibleGroups;
     visibleGroups += 30;
     showGroups();
+    get('group-list').children[firstNew]?.focus();
   });
   get('copy-report').addEventListener('click', async () => {
     const report = mode === 'compare' ? formatComparisonMarkdown(comparison) : formatMarkdown(result);
@@ -1451,6 +1780,7 @@ return { compareResults, formatComparisonMarkdown };
       await navigator.clipboard.writeText(report);
       copied = true;
     } catch {
+      if (ticket !== copyTicket) return;
       const field = make('textarea');
       field.value = report;
       field.className = 'clipboard-field';
@@ -1464,16 +1794,16 @@ return { compareResults, formatComparisonMarkdown };
     if (copied) {
       message('');
       get('copy-label').textContent = 'Copied!';
+      announce(mode === 'compare' ? 'Comparison copied.' : 'Report copied.');
       window.setTimeout(() => {
         if (ticket === copyTicket) get('copy-label').textContent = mode === 'compare' ? 'Copy comparison' : 'Copy report';
       }, 2200);
     } else {
       message('The browser blocked clipboard access. Select and copy the report below.');
-      const field = make('textarea', 'manual-copy');
-      field.readOnly = true;
+      const field = get('manual-copy');
+      field.hidden = false;
       field.value = report;
-      field.setAttribute('aria-label', 'Markdown report');
-      get('message').append(field);
+      field.focus();
       field.select();
     }
   });
@@ -1517,7 +1847,7 @@ return { compareResults, formatComparisonMarkdown };
     }
   });
   useDemo();
-  if (location.hash === '#compare') switchMode('compare');
+  readLocation();
 })();
 
 </script>

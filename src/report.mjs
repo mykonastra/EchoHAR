@@ -4,7 +4,10 @@ export function publicReport(result, { includeEndpoints = false } = {}) {
   return {
     schemaVersion: 1, windowMs, totalEntries, eligibleRequests, skippedEntries,
     ignoreTraceparent: result.ignoreTraceparent === true, traceSplit: result.traceSplit === true,
+    ...(result.traceOverlapSplit ? { traceOverlapSplit: true } : {}),
+    ...(result.unusableEntries ? { unusableEntries: result.unusableEntries } : {}),
     repeatCount, overlapCount, repeatBytes, unknownByteCount,
+    unknownOverlapCount: result.unknownOverlapCount ?? 0,
     groups: result.groups.map(group => ({
       id: group.id,
       method: group.method,
@@ -12,12 +15,15 @@ export function publicReport(result, { includeEndpoints = false } = {}) {
       count: group.count,
       repeatCount: group.repeatCount,
       overlapCount: group.overlapCount,
+      unknownOverlapCount: group.unknownOverlapCount ?? 0,
       repeatBytes: group.repeatBytes,
       unknownByteCount: group.unknownByteCount,
       cacheCount: group.cacheCount,
       spanMs: group.spanMs,
-      requests: group.requests.map(({ offsetMs, durationMs, status, bytes, cache }) => ({
+      requests: group.requests.map(({ offsetMs, durationMs, status, bytes, cache, overlap, overlapUnknown }) => ({
         offsetMs, durationMs, status, bytes, cache,
+        ...(overlap ? { overlap: true } : {}),
+        ...(overlapUnknown ? { overlapUnknown: true } : {}),
       })),
     })),
   };
@@ -40,6 +46,12 @@ export function formatMarkdown(result, options = {}) {
     `Known transfer on repeats: **${r.repeatBytes} bytes**. Repeats with unknown transfer size: ${r.unknownByteCount}.`,
   ];
   if (r.ignoreTraceparent) lines.push('', 'Matching ignored traceparent unless the response declared it in Vary or declared Vary: *.');
+  if (r.unusableEntries) {
+    lines.push('', `Malformed capture entries excluded from analysis: ${r.unusableEntries}. Export a fresh capture to check those requests.`);
+  }
+  if (r.unknownOverlapCount) {
+    lines.push('', `Repeats with indeterminate overlap due to missing durations: ${r.unknownOverlapCount}.`);
+  }
   if (r.traceSplit) {
     lines.push('', 'Traceparent values split otherwise matching requests within the repeat window. Run again with `--ignore-traceparent` to inspect them together.');
   }

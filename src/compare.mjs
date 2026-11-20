@@ -1,7 +1,7 @@
-import { sameResourceCoverage } from './analyze.mjs';
+import { compareResourceEvidence } from './analyze.mjs';
 
 // Repeats are detected inside each capture before matching aggregate route metrics.
-const stateOrder = ['increased', 'mixed', 'coverage-changed', 'candidate-only', 'reduced', 'baseline-only', 'unchanged'];
+const stateOrder = ['increased', 'mixed', 'timing-unknown', 'coverage-changed', 'candidate-only', 'reduced', 'baseline-only', 'unchanged'];
 
 function routeKey(method, endpoint) {
   return method + ' ' + endpoint;
@@ -24,21 +24,26 @@ function indexRoutes(result) {
     if (!route) throw new TypeError('A repeated group has no matching route coverage.');
     route.metrics.repeatCount += group.repeatCount;
     route.metrics.overlapCount += group.overlapCount;
+    if (group.unknownOverlapCount) {
+      route.metrics.unknownOverlapCount = (route.metrics.unknownOverlapCount ?? 0) + group.unknownOverlapCount;
+    }
     route.metrics.repeatBytes += group.repeatBytes;
     route.metrics.unknownByteCount += group.unknownByteCount;
   }
   return index;
 }
 
-function classify(repeats, overlaps) {
-  if (repeats === 0 && overlaps === 0) return 'unchanged';
-  if (repeats <= 0 && overlaps <= 0) return 'reduced';
-  if (repeats >= 0 && overlaps >= 0) return 'increased';
-  return 'mixed';
+function classify(evidence) {
+  if (evidence.rises && evidence.falls) return 'mixed';
+  if (evidence.rises) return 'increased';
+  if (evidence.imprecise && (evidence.possibleRise || !evidence.falls)) return 'timing-unknown';
+  return evidence.falls ? 'reduced' : 'unchanged';
 }
 
-function captureTotals({ eligibleRequests, repeatCount, overlapCount, repeatBytes, unknownByteCount, traceSplit, ignoreTraceparent }) {
+function captureTotals({ eligibleRequests, unusableEntries, repeatCount, overlapCount, unknownOverlapCount, repeatBytes, unknownByteCount, traceSplit, traceOverlapSplit, ignoreTraceparent }) {
   return { eligibleRequests, repeatCount, overlapCount, repeatBytes, unknownByteCount,
+    ...(unusableEntries ? { unusableEntries } : {}), ...(traceOverlapSplit ? { traceOverlapSplit: true } : {}),
+    ...(unknownOverlapCount ? { unknownOverlapCount } : {}),
     ...(traceSplit ? { traceSplit: true } : {}), ...(ignoreTraceparent ? { ignoreTraceparent: true } : {}) };
 }
 
@@ -60,19 +65,20 @@ export function compareResults(before, after) {
     const right = current?.metrics ?? measurements();
     if (!left.repeatCount && !right.repeatCount) continue;
     const { method, endpoint } = initial ?? current;
-    const comparable = initial && current && sameResourceCoverage(before, after, method, endpoint);
-    const repeatDelta = comparable ? right.repeatCount - left.repeatCount : null;
-    const overlapDelta = comparable ? right.overlapCount - left.overlapCount : null;
-    const byteDelta = comparable && left.unknownByteCount === 0 && right.unknownByteCount === 0
+    const evidence = initial && current && compareResourceEvidence(before, after, method, endpoint);
+    const repeatDelta = evidence ? right.repeatCount - left.repeatCount : null;
+    const overlapDelta = evidence && !evidence.imprecise ? right.overlapCount - left.overlapCount : null;
+    const byteDelta = evidence && left.unknownByteCount === 0 && right.unknownByteCount === 0
       ? right.repeatBytes - left.repeatBytes : null;
     let state;
     if (!initial) state = 'candidate-only';
     else if (!current) state = 'baseline-only';
-    else if (!comparable) state = 'coverage-changed';
-    else state = classify(repeatDelta, overlapDelta);
+    else if (!evidence) state = 'coverage-changed';
+    else state = classify(evidence);
     rows.push({ id: '', method, endpoint, state, before: left, after: right, repeatDelta, overlapDelta, byteDelta });
-    const countKey = { 'candidate-only': 'candidateOnly', 'baseline-only': 'baselineOnly', 'coverage-changed': 'coverageChanged' }[state] ?? state;
-    counts[countKey]++;
+    const countKey = { 'candidate-only': 'candidateOnly', 'baseline-only': 'baselineOnly',
+      'coverage-changed': 'coverageChanged', 'timing-unknown': 'timingUnknown' }[state] ?? state;
+    counts[countKey] = (counts[countKey] ?? 0) + 1;
   }
   rows.sort((a, b) => {
     const priority = stateOrder.indexOf(a.state) - stateOrder.indexOf(b.state) ||
@@ -87,19 +93,21 @@ export function compareResults(before, after) {
   return { windowMs: before.windowMs, before: captureTotals(before), after: captureTotals(after), coverage, rows, counts };
 }
 
-function publicMeasures({ requests, repeatCount, overlapCount, repeatBytes, unknownByteCount }) {
-  return { requests, repeatCount, overlapCount, repeatBytes, unknownByteCount };
+function publicMeasures({ requests, repeatCount, overlapCount, unknownOverlapCount, repeatBytes, unknownByteCount }) {
+  return { requests, repeatCount, overlapCount, repeatBytes, unknownByteCount,
+    ...(unknownOverlapCount ? { unknownOverlapCount } : {}) };
 }
 
 export function publicComparison(comparison, { includeEndpoints = false } = {}) {
-  const { reduced, increased, mixed, unchanged, baselineOnly, candidateOnly, coverageChanged } = comparison.counts;
+  const { reduced, increased, mixed, unchanged, baselineOnly, candidateOnly, coverageChanged, timingUnknown } = comparison.counts;
   const { beforeRoutes, afterRoutes, sharedRoutes } = comparison.coverage;
   return {
     schemaVersion: 1,
     windowMs: comparison.windowMs,
     before: captureTotals(comparison.before),
     after: captureTotals(comparison.after),
-    counts: { reduced, increased, mixed, unchanged, baselineOnly, candidateOnly, coverageChanged },
+    counts: { reduced, increased, mixed, unchanged, baselineOnly, candidateOnly, coverageChanged,
+      ...(timingUnknown ? { timingUnknown } : {}) },
     coverage: { beforeRoutes, afterRoutes, sharedRoutes },
     rows: comparison.rows.map(row => ({
       id: row.id, method: row.method, state: row.state,
@@ -127,6 +135,12 @@ export function formatComparisonMarkdown(comparison, options = {}) {
   for (const [label, snapshot] of [['Baseline', before], ['Candidate', after]]) {
     lines.push(`| ${label} | ${snapshot.eligibleRequests} | ${snapshot.repeatCount} | ${snapshot.overlapCount} | ${snapshot.repeatBytes} | ${snapshot.unknownByteCount} |`);
   }
+  if (before.unknownOverlapCount || after.unknownOverlapCount) {
+    lines.push('', `Missing durations leave ${before.unknownOverlapCount ?? 0} baseline and ${after.unknownOverlapCount ?? 0} candidate repeat overlaps undecided. Overlap counts show confirmed occurrences.`);
+  }
+  if (before.unusableEntries || after.unusableEntries) {
+    lines.push('', `Malformed or incomplete entries omitted: ${before.unusableEntries ?? 0} baseline, ${after.unusableEntries ?? 0} candidate. Record another capture to cover those requests.`);
+  }
   if (before.ignoreTraceparent) {
     lines.push('', 'Matching ignored the traceparent request header except when protected by response Vary.');
   } else if (before.traceSplit || after.traceSplit) {
@@ -146,6 +160,9 @@ export function formatComparisonMarkdown(comparison, options = {}) {
       ? 'No repeat groups matched the strict header settings in this window.'
       : 'Neither capture contains repeated requests in this window.');
   }
-  lines.push('', 'Routes combine calls with the same method, origin and path. Compare captures of the same user action. Deltas require the same set of full URLs and matching successful-response coverage (HTTP 2xx or 304) for those URLs. Byte deltas also require a known transfer size for every repeat.');
+  if (rows.some(row => row.state === 'mixed')) {
+    lines.push('', 'Mixed means at least one metric or resource variant increased while another decreased. Opposing changes can cancel in the route totals.');
+  }
+  lines.push('', 'Compare captures of the same action. Comparable routes must cover the same exact URLs, recorded credential and representation variants, and successful-response availability (HTTP 2xx or 304). A wildcard or malformed Vary prevents a comparison. Overlap deltas require complete overlap evidence. Byte deltas require known transfer sizes.');
   return lines.join('\n') + '\n';
 }

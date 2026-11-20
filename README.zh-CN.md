@@ -6,7 +6,7 @@
 
 [打开离线工具](index.html) · [English](README.md) · [运行能复现问题的商城](examples/live/README.md)
 
-**可以复核的真实案例。** 在 React 18 开发严格模式下，Refine 4.58.0 加载列表发出一次 GET，5.0.6 在同样的操作中发出两次，两边都显示了同一篇文章。仓库附有独立录制的四份抓包，包含普通请求和带追踪头的请求。[Refine #7132 复现记录和抓包](examples/refine-7132/README.md)
+**可以复核的真实案例。** 在 React 18 开发严格模式下，Refine 4.58.0 加载列表发出一次 GET，5.0.6 在同样的操作中发出两次，两边都显示了同一篇文章。在 **Compare** 点 **Replay Refine #7132**，再勾选 **Ignore traceparent**，即可查看带追踪头的实录里新增的那次重叠。[四份实录和上游修复](examples/refine-7132/README.md)
 
 ![修复前后的商城抓包对比。推荐接口从三次调用减为一次，购物车和配置接口的统计保持一致。](docs/comparison.png)
 
@@ -34,6 +34,21 @@
 
 ## 命令行和 CI
 
+仓库根目录带有可复用的 [GitHub Action](action.yml)。将它放在产生两份抓包的测试步骤之后，即可把隐藏网址的 Markdown 报告写入 GitHub 任务摘要。下面的写法适用于已检出 EchoHAR 的工作目录。在其他仓库引用已发布版本时，将 `./` 换成该仓库的 `所有者/仓库名@版本或提交`。
+
+```yaml
+- name: Check repeated network calls
+  id: echohar
+  uses: ./
+  with:
+    before: captures/before.har
+    after: captures/after.har
+    window_ms: '5000'
+    ignore_traceparent: 'false'
+```
+
+步骤会输出 `verdict` 和 `exit_code`。只有 `clear` 会通过，`regression`、`inconclusive` 和 `error` 会让这一步失败。无需安装项目依赖，也不需要仓库写权限。希望分享交互演示时，可将根目录 HTML 作为静态页面，在站点地址后加上 `#refine` 直达实录。[GitHub Pages 配置说明](https://docs.github.com/en/pages/getting-started-with-github-pages/configuring-a-publishing-source-for-your-github-pages-site)
+
 使用 Node.js 22 或更高版本，在仓库目录运行。所有命令均可直接执行，无需安装第三方包。
 
 ```sh
@@ -53,7 +68,7 @@ node bin/echohar.mjs --compare examples/storefront.har examples/storefront.after
 node bin/echohar.mjs capture.har --format json
 ```
 
-退出码 **0** 表示命令成功，**2** 表示输入或参数有误。启用检查后，单份记录中观察到重叠，或双份记录中可对比接口的重复或重叠增加，均返回 **1**。**3** 表示证据不足，例如追踪头导致分组存在歧义、两边缺少共同接口，或有重复的接口前后覆盖情况不同。明确观察到的问题优先返回 **1**。两种检查都会输出报告。[GitHub Actions 用法](.github/workflows/ci.yml)
+退出码 **0** 表示命令成功，**2** 表示输入或参数有误。启用检查后，单份记录中观察到重叠，或双份记录中可对比的资源出现更多重复或重叠，均返回 **1**。**3** 表示证据不足，例如缺少有效观测、耗时缺失、追踪头导致分组存在歧义或前后覆盖情况不同。明确观察到的问题优先返回 **1**。两种检查都会输出报告。[工作流示例](.github/workflows/ci.yml)
 
 ## 怎样理解这些数字
 
@@ -66,7 +81,7 @@ node bin/echohar.mjs capture.har --format json
 
 比较时会保留查询参数的顺序和值，忽略 URL 的片段。分析范围为 HTTP(S) 的 GET 和 HEAD。带请求体以及缺乏可用标识或开始时间的记录会跳过。默认优先展示已知重复传输量最大的组。
 
-跨抓包对比时，先在每份记录内部确认重复，再按请求方法、来源和路径汇总。有重复的接口只有在前后访问的完整 URL 集合一致、每个 URL 获得成功响应（HTTP 2xx 或 304）的情况也一致时，才计算差值。查询参数从英文变成法文，或原来成功的请求只剩一次 500 响应，都会标为 **Coverage changed**。报告中会隐藏查询值。页面功能仍要单独验证。
+跨抓包对比时，先在每份记录内部确认重复，再按方法、来源和路径展示。每条路径下还会核对完整 URL、已记录的凭据、语言、Range 和响应 `Vary` 指定的请求字段；两次录制间轮换了凭据或签名 URL，都可能使覆盖情况不同。若某项资源只在其中一次获得 HTTP 2xx 或 304，也会标为 **Coverage changed**。同一路径下，一项资源的重复增加、另一项减少，即使合计相等也会标出混合变化。缺失耗时可能无法判定重叠；只有重复请求的大小都已知时才计算字节差值。私有匹配值会从默认报告中省略。页面功能仍要单独验证。
 
 如果 HAR 包含 Chrome 的请求发起信息，详情会显示源码文件和行号。轮询、重试和缓存重新验证都可能产生合理的重复，可以结合发起位置判断原因。如果相邻请求仅因 `traceparent` 不同而分开，严格模式会提示复查。勾选 **Ignore traceparent** 或使用 CLI 的 `--ignore-traceparent` 可以合并比较，遇到 `Vary: traceparent` 或 `Vary: *` 时仍保留差异。认证信息、Cookie 和其他请求头仍参与匹配。
 

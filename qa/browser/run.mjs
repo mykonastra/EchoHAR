@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright-core';
+import { checkBrowserUi } from './ui-checks.mjs';
 
 const fixture = fileURLToPath(new URL('../../examples/live/server.mjs', import.meta.url));
 const cli = fileURLToPath(new URL('../../bin/echohar.mjs', import.meta.url));
@@ -130,6 +131,7 @@ try {
   assert.equal(reverse.rows[0].state, 'increased');
   await inspectPair(browser, before, after);
   await inspectRefineCapture(browser);
+  await checkBrowserUi(browser);
   console.log('Browser check passed. Same product, 3 → 1 GETs, 2 → 0 overlaps in the offline UI. Forward gate 0, reverse gate 1.');
 } finally {
   try {

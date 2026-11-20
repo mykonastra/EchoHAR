@@ -23,15 +23,15 @@ test('totals report only repeats, known wire bytes and confirmed overlap', () =>
     routes: [{ method: 'GET', endpoint: 'https://api.example.test/feed', count: 4 }],
     groups: [{
       id: 'G01', method: 'GET', endpoint: 'https://api.example.test/feed', count: 4, repeatCount: 3,
-      overlapCount: 2, repeatBytes: 40, unknownByteCount: 1, cacheCount: 1, spanMs: 100,
+      overlapCount: 2, unknownOverlapCount: 1, repeatBytes: 40, unknownByteCount: 1, cacheCount: 1, spanMs: 100,
       requests: [
         { offsetMs: 0, durationMs: 100, status: 200, bytes: 9000, cache: false },
-        { offsetMs: 25, durationMs: 5, status: 200, bytes: 0, cache: false },
-        { offsetMs: 99, durationMs: null, status: 200, bytes: null, cache: false },
-        { offsetMs: 100, durationMs: 20, status: 304, bytes: 40, cache: true },
+        { offsetMs: 25, durationMs: 5, status: 200, bytes: 0, cache: false, overlap: true },
+        { offsetMs: 99, durationMs: null, status: 200, bytes: null, cache: false, overlap: true },
+        { offsetMs: 100, durationMs: 20, status: 304, bytes: 40, cache: true, overlapUnknown: true },
       ],
     }],
-    repeatCount: 3, overlapCount: 2, repeatBytes: 40, unknownByteCount: 1,
+    repeatCount: 3, overlapCount: 2, unknownOverlapCount: 1, repeatBytes: 40, unknownByteCount: 1,
   });
 });
 

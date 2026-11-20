@@ -1,0 +1,19 @@
+name: Incorrect result or import problem
+description: Report a capture that EchoHAR handled incorrectly.
+title: "Analysis: "
+body:
+  - type: textarea
+    id: observation
+    attributes:
+      label: What did you observe?
+      description: Include the result you expected and the result EchoHAR showed.
+      placeholder: Two requests overlapped in DevTools; the report showed zero.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Smallest way to reproduce
+      description: Include the browser or Node version, the EchoHAR version, and the settings or CLI command. Use invented URLs and values for sample entries. The default copied report is suitable for sharing.
+    validations:
+      required: true

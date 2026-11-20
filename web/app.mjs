@@ -1,5 +1,6 @@
 import { analyzeHar } from '../src/analyze.mjs';
 import { demoHar, fixedDemoHar } from '../src/demo.mjs';
+import { refineTraces } from '../src/refine-case.mjs';
 import { formatMarkdown } from '../src/report.mjs';
 import { compareResults, formatComparisonMarkdown } from '../src/compare.mjs';
 
@@ -12,6 +13,8 @@ import { compareResults, formatComparisonMarkdown } from '../src/compare.mjs';
     return element;
   };
   const number = new Intl.NumberFormat('en', { maximumFractionDigits: 1 });
+  const quantity = (count, singular, plural = singular + 's') =>
+    number.format(count) + ' ' + (count === 1 ? singular : plural);
   const size = bytes => {
     if (bytes == null) return 'Unknown';
     const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
@@ -23,7 +26,8 @@ import { compareResults, formatComparisonMarkdown } from '../src/compare.mjs';
     }
     return number.format(scaled) + ' ' + units[unit];
   };
-  const time = ms => ms == null ? 'Unknown' : number.format(ms) + ' ms';
+  const durationNumber = new Intl.NumberFormat('en', { maximumFractionDigits: 3 });
+  const time = ms => ms == null ? 'Unknown' : ms > 0 && ms < 0.001 ? '<0.001 ms' : durationNumber.format(ms) + ' ms';
   const parts = endpoint => {
     try {
       const url = new URL(endpoint);
@@ -38,8 +42,15 @@ import { compareResults, formatComparisonMarkdown } from '../src/compare.mjs';
     return block;
   };
   const message = text => {
+    get('manual-copy').hidden = true;
+    get('manual-copy').value = '';
     get('message').textContent = text;
     get('message').hidden = !text;
+  };
+  const announce = text => { get('update-status').textContent = text; };
+  const decodeCapture = async file => {
+    const raw = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer());
+    return JSON.parse(raw);
   };
 
   let currentHar;
@@ -50,16 +61,37 @@ import { compareResults, formatComparisonMarkdown } from '../src/compare.mjs';
   let visibleGroups = 30;
   let requestPage = 0;
   let readTicket = 0;
+  let reading = false;
   let copyTicket = 0;
   let mode = 'inspect';
   let pair = { before: null, after: null };
-  let demoPair = true;
+  let pairExample = 'storefront';
   let comparison;
   let visibleRoutes = 40;
   const sides = ['before', 'after'];
   const pairReads = { before: 0, after: 0 };
+  const pairReading = { before: false, after: false };
+  const pairMessages = { before: '', after: '' };
   const pageSize = 15;
   const filters = document.querySelectorAll('[data-filter]');
+
+  function updateCopyControl() {
+    get('copy-report').disabled = mode === 'compare'
+      ? !comparison || pairReading.before || pairReading.after
+      : reading;
+  }
+
+  function pairMessage(side, value) {
+    pairMessages[side] = value;
+    message(sides.map(name => pairMessages[name]).filter(Boolean).join(' '));
+  }
+
+  function overlapRange(stats) {
+    const confirmed = number.format(stats.overlapCount);
+    return stats.unknownOverlapCount
+      ? confirmed + '–' + number.format(stats.overlapCount + stats.unknownOverlapCount)
+      : confirmed;
+  }
 
   function showTraceNote(note, ignored, split) {
     note.hidden = !ignored && !split;
@@ -77,12 +109,21 @@ import { compareResults, formatComparisonMarkdown } from '../src/compare.mjs';
 
   function showSummary() {
     showTraceNote(get('trace-note'), get('inspect-ignore-traceparent').checked, result.traceSplit);
-    get('source-detail').textContent = number.format(result.totalEntries) + ' entries · ' + number.format(result.eligibleRequests) + ' eligible';
+    get('source-detail').textContent = quantity(result.totalEntries, 'entry', 'entries') + ' · ' + number.format(result.eligibleRequests) + ' eligible';
     get('metric-groups').textContent = number.format(result.groups.length);
     get('metric-repeats').textContent = number.format(result.repeatCount);
-    get('metric-overlap').textContent = number.format(result.overlapCount);
-    const [value, unit] = size(result.repeatBytes).split(' ');
-    get('metric-bytes').replaceChildren(document.createTextNode(value), make('small', '', unit));
+    get('metric-overlap').textContent = overlapRange(result);
+    const transfer = transferTotal(result);
+    const lastSpace = transfer.lastIndexOf(' ');
+    get('metric-bytes').replaceChildren(...(lastSpace < 0 ? [transfer] : [
+      document.createTextNode(transfer.slice(0, lastSpace)), make('small', '', transfer.slice(lastSpace + 1)),
+    ]));
+    get('timing-note').hidden = !result.unknownOverlapCount;
+    get('timing-note').textContent = result.unknownOverlapCount
+      ? 'Missing request durations leave ' + quantity(result.unknownOverlapCount, 'possible overlap') + ' unresolved.' : '';
+    get('input-note').hidden = !result.unusableEntries;
+    get('input-note').textContent = result.unusableEntries
+      ? 'Incomplete input: ' + quantity(result.unusableEntries, 'potentially eligible entry', 'potentially eligible entries') + ' could not be read.' : '';
     get('byte-note').hidden = !result.unknownByteCount;
     const unknown = result.unknownByteCount;
     get('byte-note').textContent = 'Transfer total excludes ' + number.format(unknown) + (unknown === 1 ? ' repeat' : ' repeats') + ' with unknown size.';
@@ -109,21 +150,23 @@ import { compareResults, formatComparisonMarkdown } from '../src/compare.mjs';
       const first = make('span', 'group-first');
       first.append(make('span', 'method', group.method), make('span', 'group-path', path));
       const meta = make('span', 'group-meta');
-      const count = number.format(group.count) + ' requests';
-      meta.append(make('span', '', count), make('span', '', size(group.repeatBytes) + (group.unknownByteCount ? ' + unknown' : '')));
+      const count = group.id + ' · ' + number.format(group.count) + ' requests';
+      meta.append(make('span', '', count), make('span', '', transferTotal(group)));
       row.append(first, meta);
       row.addEventListener('click', () => {
         currentId = group.id;
         requestPage = 0;
         list.querySelectorAll('.group-row').forEach(button => button.setAttribute('aria-pressed', String(button === row)));
         showInspector(group);
+        announce('Showing request timeline for ' + group.id + '.');
       });
       list.append(row);
     }
     if (!displayed.length) {
       list.append(filter === 'all'
-        ? empty('No repeated requests', 'Try a wider repeat window or inspect another capture.')
-        : empty('No overlapping groups', 'Select All groups to inspect sequential repeats.'));
+        ? empty(result.traceSplit ? 'No strict repeat groups' : 'No repeated requests',
+          result.traceSplit ? 'Trace headers differ. Enable Ignore traceparent to recheck.' : 'Try a wider repeat window or inspect another capture.')
+        : empty('No confirmed overlapping groups', 'Select All groups to inspect the other requests.'));
     }
     get('more-groups').hidden = displayed.length >= matching.length;
     showInspector(displayed.find(group => group.id === currentId));
@@ -145,8 +188,10 @@ import { compareResults, formatComparisonMarkdown } from '../src/compare.mjs';
     plot.setAttribute('aria-hidden', 'true');
     const head = make('div', 'plot-head');
     const legend = make('div', 'legend');
-    for (const label of ['Request', 'Overlap']) {
+    const labels = group.unknownOverlapCount ? ['Request', 'Overlap', 'Uncertain'] : ['Request', 'Overlap'];
+    for (const label of labels) {
       const key = make('span');
+      key.className = 'key-' + label.toLowerCase();
       key.append(make('i'), document.createTextNode(label));
       legend.append(key);
     }
@@ -176,16 +221,14 @@ import { compareResults, formatComparisonMarkdown } from '../src/compare.mjs';
     const limit = Math.max(1, group.requests.reduce((stop, request) => Math.max(stop, request.offsetMs + (request.durationMs ?? 0)), 0));
     const firstIndex = requestPage * pageSize;
     const lastIndex = Math.min(group.requests.length, firstIndex + pageSize);
-    let previousEnd = -1;
-    for (let index = 0; index < lastIndex; index++) {
+    for (let index = firstIndex; index < lastIndex; index++) {
       const request = group.requests[index];
-      const overlapping = request.offsetMs < previousEnd;
-      previousEnd = Math.max(previousEnd, request.offsetMs + (request.durationMs ?? 0));
-      if (index < firstIndex) continue;
+      const overlapping = request.overlap;
       const label = '#' + (index + 1);
       const plotRow = make('div', 'plot-row');
       const track = make('div', 'track');
-      const bar = make('i', 'bar' + (overlapping ? ' is-overlap' : '') + (request.durationMs == null ? ' unknown' : ''));
+      const bar = make('i', 'bar' + (request.overlapUnknown ? ' uncertain' : overlapping ? ' is-overlap' : '') +
+        (request.durationMs == null ? ' unknown' : ''));
       bar.style.left = 'min(' + (100 * request.offsetMs / limit) + '%, calc(100% - 3px))';
       if (request.durationMs != null) bar.style.width = (100 * request.durationMs / limit) + '%';
       track.append(bar);
@@ -193,10 +236,16 @@ import { compareResults, formatComparisonMarkdown } from '../src/compare.mjs';
       plot.append(plotRow);
       const row = make('tr');
       const req = make('td', '', label);
-      if (overlapping) req.append(make('span', 'sr-only', ' overlapping'));
+      if (request.overlapUnknown) req.append(make('span', 'sr-only', ' overlap uncertain'));
+      else if (overlapping) req.append(make('span', 'sr-only', ' overlapping'));
       const transfer = make('td', '', size(request.bytes));
       if (request.cache) transfer.append(make('span', 'cached', request.status === 304 ? 'revalidated' : 'cached'));
-      row.append(req, make('td', '', time(request.offsetMs)), make('td', '', time(request.durationMs)), make('td', '', request.status ?? 'Unknown'), transfer);
+      const status = make('td', '', request.status === 0 ? '—' : request.status ?? 'Unknown');
+      if (request.status === 0) {
+        status.title = 'No HTTP response status recorded';
+        status.append(make('span', 'sr-only', ' No HTTP response status recorded'));
+      }
+      row.append(req, make('td', '', time(request.offsetMs)), make('td', '', time(request.durationMs)), status, transfer);
       if (hasSource) {
         const source = request.initiator;
         const cell = make('td', 'call-site');
@@ -229,7 +278,10 @@ import { compareResults, formatComparisonMarkdown } from '../src/compare.mjs';
         button.addEventListener('click', () => {
           requestPage += delta;
           showInspector(group);
-          inspector.querySelector('.pagination button:not(:disabled)')?.focus();
+          const controls = inspector.querySelectorAll('.pagination button');
+          const sameDirection = controls[delta < 0 ? 0 : 1];
+          (sameDirection.disabled ? controls[delta < 0 ? 1 : 0] : sameDirection).focus();
+          announce('Showing requests ' + (requestPage * pageSize + 1) + ' through ' + Math.min(group.requests.length, (requestPage + 1) * pageSize) + '.');
         });
         pagination.append(button);
       }
@@ -255,24 +307,34 @@ import { compareResults, formatComparisonMarkdown } from '../src/compare.mjs';
     message('');
     showSummary();
     showGroups();
+    if (!isDemo) announce('Loaded ' + name + '. ' + quantity(next.groups.length, 'repeat group') + '.');
   }
 
   function useDemo() {
     readTicket++;
+    reading = false;
     useCapture(typeof demoHar === 'function' ? demoHar() : demoHar, 'Demo capture', true);
+    updateCopyControl();
   }
 
   async function readFile(file) {
     if (!file) return;
     const ticket = ++readTicket;
+    reading = true;
+    copyTicket++;
+    updateCopyControl();
     message('Reading ' + file.name + '…');
     try {
-      const raw = await file.text();
+      const har = await decodeCapture(file);
       if (ticket !== readTicket) return;
-      const har = JSON.parse(raw.replace(/^\uFEFF/, ''));
       useCapture(har, file.name, false);
     } catch {
-      if (ticket === readTicket) message('Could not open this file. Choose a JSON HAR with a log.entries array. The previous capture is still shown.');
+      if (ticket === readTicket) message('Could not open this file. Choose a UTF-8 JSON HAR with a log.entries array. Still showing ' + get('capture-name').textContent + '.');
+    } finally {
+      if (ticket === readTicket) {
+        reading = false;
+        updateCopyControl();
+      }
     }
   }
 
@@ -294,18 +356,18 @@ import { compareResults, formatComparisonMarkdown } from '../src/compare.mjs';
 
   function transferTotal(stats) {
     if (!stats.unknownByteCount) return size(stats.repeatBytes);
-    return stats.repeatBytes ? '≥ ' + size(stats.repeatBytes) : 'Unknown';
+    return stats.unknownByteCount < stats.repeatCount ? '≥ ' + size(stats.repeatBytes) : 'Unknown';
   }
 
   const stateLabels = {
     reduced: 'Reduced', increased: 'Increased', mixed: 'Mixed', unchanged: 'Unchanged',
-    'baseline-only': 'Before only', 'candidate-only': 'After only', 'coverage-changed': 'Coverage changed',
+    'baseline-only': 'Before only', 'candidate-only': 'After only', 'coverage-changed': 'Coverage changed', 'timing-unknown': 'Timing unknown',
   };
-  const stateCountKeys = { 'baseline-only': 'baselineOnly', 'candidate-only': 'candidateOnly', 'coverage-changed': 'coverageChanged' };
+  const stateCountKeys = { 'baseline-only': 'baselineOnly', 'candidate-only': 'candidateOnly', 'coverage-changed': 'coverageChanged', 'timing-unknown': 'timingUnknown' };
   const routeColumns = [
     ['Eligible calls', stats => number.format(stats.requests)],
     ['Repeats', stats => number.format(stats.repeatCount)],
-    ['Overlaps', stats => number.format(stats.overlapCount)],
+    ['Overlaps', overlapRange],
     ['Repeat transfer', transferTotal],
   ];
 
@@ -315,15 +377,21 @@ import { compareResults, formatComparisonMarkdown } from '../src/compare.mjs';
     const coverage = comparison?.coverage;
     const unmatched = coverage && (coverage.sharedRoutes === 0 || coverage.sharedRoutes < Math.max(coverage.beforeRoutes, coverage.afterRoutes));
     const changed = comparison?.counts.coverageChanged;
+    const timing = comparison?.counts.timingUnknown || comparison?.before.unknownOverlapCount || comparison?.after.unknownOverlapCount;
+    const unusable = comparison?.before.unusableEntries || comparison?.after.unusableEntries;
+    const mixed = comparison?.counts.mixed;
     const note = get('coverage-note');
-    note.hidden = !unmatched && !changed;
-    note.textContent = coverage?.sharedRoutes === 0
-      ? 'Inconclusive comparison. The two captures share no eligible routes. Record the same interaction in both runs.'
-      : [
+    note.hidden = !unmatched && !changed && !timing && !mixed && !unusable;
+    note.textContent = [
+        coverage?.sharedRoutes === 0 && 'Inconclusive comparison. The two captures share no eligible routes. Record the same interaction in both runs.',
         changed && 'Coverage changed on a shared route. The requested resources or their successful responses differ between recordings. Read the counts for each capture separately.',
-        unmatched && 'Some routes were observed in only one capture.',
+        unmatched && coverage.sharedRoutes > 0 && 'Some routes were observed in only one capture.',
+        timing && 'Missing durations leave some overlaps uncertain. Ranges show confirmed through possible counts.',
+        mixed && 'Mixed means increases and decreases occurred in this route, including changes on different resources that can cancel in the totals.',
+        unusable && 'Incomplete input: some potentially eligible entries could not be read. Before: ' +
+          number.format(comparison.before.unusableEntries || 0) + '. After: ' + number.format(comparison.after.unusableEntries || 0) + '.',
       ].filter(Boolean).join(' ');
-    get('pair-coverage').textContent = coverage ? coverage.sharedRoutes + ' shared routes · ' + coverage.beforeRoutes + ' before · ' + coverage.afterRoutes + ' after' : '';
+    get('pair-coverage').textContent = coverage ? quantity(coverage.sharedRoutes, 'shared route') + ' · ' + coverage.beforeRoutes + ' before · ' + coverage.afterRoutes + ' after' : '';
     get('changes-summary').textContent = comparison ? Object.entries(stateLabels).flatMap(([state, label]) => {
       const count = comparison.counts[stateCountKeys[state] || state];
       return count ? [count + ' ' + label.toLowerCase()] : [];
@@ -334,7 +402,9 @@ import { compareResults, formatComparisonMarkdown } from '../src/compare.mjs';
       return;
     }
     if (!comparison.rows.length) {
-      outlet.replaceChildren(empty('Neither capture contains a repeat group', 'Try a wider repeat window or choose another pair of captures.'));
+      const split = comparison.before.traceSplit || comparison.after.traceSplit;
+      outlet.replaceChildren(empty(split ? 'No strict repeat groups' : 'Neither capture contains a repeat group',
+        split ? 'Trace headers differ. Enable Ignore traceparent to recheck.' : 'Try a wider repeat window or choose another pair of captures.'));
       return;
     }
     const table = make('table', 'compare-table');
@@ -356,7 +426,7 @@ import { compareResults, formatComparisonMarkdown } from '../src/compare.mjs';
       const { origin, path } = parts(route.endpoint);
       const routeName = make('span', 'route-name');
       routeName.append(make('span', 'method', route.method), make('span', '', path));
-      endpoint.append(routeName, make('span', 'route-origin', origin));
+      endpoint.append(routeName, make('span', 'route-origin', route.id + ' · ' + origin));
       const state = make('td', 'route-state');
       state.append(make('span', 'change-label ' + route.state, stateLabels[route.state]));
       tr.append(endpoint, state);
@@ -364,7 +434,9 @@ import { compareResults, formatComparisonMarkdown } from '../src/compare.mjs';
         const cell = make('td', 'route-value');
         const before = route.before?.requests ? format(route.before) : '—';
         const after = route.after?.requests ? format(route.after) : '—';
-        const comparable = route.repeatDelta !== null;
+        const comparable = route.repeatDelta !== null &&
+          (label !== 'Overlaps' || route.overlapDelta !== null) &&
+          (label !== 'Repeat transfer' || route.byteDelta !== null);
         cell.append(make('span', 'mobile-label', label), comparable ? transition(before, after) : observations(before, after));
         tr.append(cell);
       }
@@ -377,10 +449,14 @@ import { compareResults, formatComparisonMarkdown } from '../src/compare.mjs';
     for (const side of sides) {
       const input = pair[side];
       get(side + '-name').textContent = input?.name ?? 'No capture selected';
-      get(side + '-info').textContent = input ? number.format(input.result.eligibleRequests) + ' eligible requests' : 'Choose or drop a HAR here';
+      get(side + '-info').textContent = input ? quantity(input.result.eligibleRequests, 'eligible request') : 'Choose or drop a HAR here';
     }
-    get('pair-title').textContent = demoPair ? 'Demo pair' : 'Local captures';
-    get('pair-demo').hidden = demoPair;
+    get('pair-title').textContent = pairExample === 'refine' ? 'Refine #7132' : pairExample ? 'Demo pair' : 'Local captures';
+    get('page-description').textContent = pairExample === 'refine'
+      ? 'Replay list requests from Refine 4.58.0 and 5.0.6 in React 18 development Strict Mode.'
+      : 'See how repeat traffic changed across two recordings of the same action.';
+    get('pair-demo').hidden = pairExample === 'storefront';
+    get('replay-refine').hidden = pairExample === 'refine';
     comparison = pair.before && pair.after ? compareResults(pair.before.result, pair.after.result) : null;
     showTraceNote(get('pair-trace-note'), get('compare-ignore-traceparent').checked,
       pair.before?.result.traceSplit || pair.after?.result.traceSplit);
@@ -393,13 +469,16 @@ import { compareResults, formatComparisonMarkdown } from '../src/compare.mjs';
       for (const [label, format] of routeColumns.slice(1)) {
         const block = make('div');
         const value = make('dd');
-        const renderValues = separate ? observations : transition;
+        const uncertain = label === 'Repeat transfer' && (comparison.before.unknownByteCount || comparison.after.unknownByteCount) ||
+          label === 'Overlaps' && (comparison.before.unknownOverlapCount || comparison.after.unknownOverlapCount);
+        const incomplete = comparison.before.unusableEntries || comparison.after.unusableEntries;
+        const renderValues = separate || uncertain || incomplete || comparison.before.traceSplit || comparison.after.traceSplit ? observations : transition;
         value.append(renderValues(format(comparison.before), format(comparison.after)));
         block.append(make('dt', '', label), value);
         metrics.append(block);
       }
     }
-    get('copy-report').disabled = !comparison;
+    updateCopyControl();
     get('copy-label').textContent = 'Copy comparison';
     copyTicket++;
     showRoutes();
@@ -411,13 +490,28 @@ import { compareResults, formatComparisonMarkdown } from '../src/compare.mjs';
       ignoreTraceparent: get('compare-ignore-traceparent').checked,
     });
   }
-  function loadPairDemo() {
-    for (const side of sides) pairReads[side]++;
+  function resetPairReads() {
+    for (const side of sides) {
+      pairReads[side]++;
+      pairReading[side] = false;
+      pairMessages[side] = '';
+    }
+  }
+
+  function loadPairDemo(example = 'storefront') {
+    resetPairReads();
+    const refine = example === 'refine';
+    if (refine) {
+      get('compare-ignore-traceparent').checked = false;
+      get('pair-window').value = '5000';
+    }
+    const before = refine ? refineTraces.before : demoHar;
+    const after = refine ? refineTraces.after : fixedDemoHar;
     pair = {
-      before: { name: 'Storefront · original', har: demoHar, result: pairResult(demoHar) },
-      after: { name: 'Storefront · revised', har: fixedDemoHar, result: pairResult(fixedDemoHar) },
+      before: { name: refine ? 'Refine 4.58.0' : 'Storefront · original', har: before, result: pairResult(before) },
+      after: { name: refine ? 'Refine 5.0.6' : 'Storefront · revised', har: after, result: pairResult(after) },
     };
-    demoPair = true;
+    pairExample = example;
     visibleRoutes = 40;
     message('');
     showPair();
@@ -426,21 +520,33 @@ import { compareResults, formatComparisonMarkdown } from '../src/compare.mjs';
   async function readPairFile(side, file) {
     if (!file) return;
     const ticket = ++pairReads[side];
-    message('Reading ' + file.name + '…');
+    pairReading[side] = true;
+    copyTicket++;
+    updateCopyControl();
+    pairMessage(side, 'Reading ' + file.name + '…');
     try {
-      const raw = await file.text();
+      const har = await decodeCapture(file);
       if (ticket !== pairReads[side]) return;
-      const har = JSON.parse(raw.replace(/^\uFEFF/, ''));
       const next = { name: file.name, har, result: pairResult(har) };
       // Replacing an example starts a real pair; it never compares a personal capture to a sample automatically.
-      if (demoPair) pair = { before: null, after: null };
+      if (pairExample) pair = { before: null, after: null };
       pair[side] = next;
-      demoPair = false;
+      pairExample = null;
       visibleRoutes = 40;
-      message('');
+      if (location.hash === '#refine') history.replaceState(null, '', '#compare');
+      pairMessage(side, '');
       showPair();
+      announce('Loaded ' + file.name + ' as the ' + side + ' capture.');
     } catch {
-      if (ticket === pairReads[side]) message('Could not open the ' + side + ' capture. Choose a JSON HAR with a log.entries array.');
+      if (ticket === pairReads[side]) {
+        const prior = pair[side] ? ' Still showing ' + pair[side].name + '.' : '';
+        pairMessage(side, 'Could not open the ' + side + ' capture. Choose a UTF-8 JSON HAR with a log.entries array.' + prior);
+      }
+    } finally {
+      if (ticket === pairReads[side]) {
+        pairReading[side] = false;
+        updateCopyControl();
+      }
     }
   }
 
@@ -448,7 +554,8 @@ import { compareResults, formatComparisonMarkdown } from '../src/compare.mjs';
     if (mode === next) return;
     mode = next;
     readTicket++;
-    for (const side of sides) pairReads[side]++;
+    reading = false;
+    resetPairReads();
     copyTicket++;
     const compare = mode === 'compare';
     get('mode-inspect').setAttribute('aria-pressed', String(!compare));
@@ -460,16 +567,16 @@ import { compareResults, formatComparisonMarkdown } from '../src/compare.mjs';
     get('page-description').textContent = compare ? 'See how repeat traffic changed across two recordings of the same action.' : 'Find repeated requests in a browser network capture.';
     get('drop-hint').textContent = compare ? 'Drop a HAR onto Before or After to replace that capture.' : 'Drop a HAR anywhere to inspect it.';
     get('copy-report').title = compare ? 'Copy a Markdown comparison with anonymous route IDs' : 'Copy a Markdown report with anonymous group IDs';
-    get('copy-report').disabled = false;
+    updateCopyControl();
     get('copy-label').textContent = compare ? 'Copy comparison' : 'Copy report';
     message('');
     if (compare) {
-      if (prefillBefore && demoPair) {
+      if (prefillBefore && pairExample) {
         pair = { before: { har: currentHar, name: get('capture-name').textContent, result: pairResult(currentHar) }, after: null };
-        demoPair = false;
+        pairExample = null;
         visibleRoutes = 40;
         showPair();
-      } else if (demoPair && !pair.before) loadPairDemo();
+      } else if (pairExample && !pair.before) loadPairDemo();
       else showPair();
       prefillBefore = false;
     }
@@ -477,11 +584,17 @@ import { compareResults, formatComparisonMarkdown } from '../src/compare.mjs';
 
   function openMode(name) {
     switchMode(name);
-    if (location.hash !== '#' + name) location.hash = name;
+    const hash = name === 'compare' && pairExample === 'refine' ? 'refine' : name;
+    if (location.hash !== '#' + hash) location.hash = hash;
   }
   get('mode-inspect').addEventListener('click', () => openMode('inspect'));
   get('mode-compare').addEventListener('click', () => openMode('compare'));
-  window.addEventListener('hashchange', () => switchMode(location.hash === '#compare' ? 'compare' : 'inspect'));
+  function readLocation() {
+    const refine = location.hash === '#refine';
+    switchMode(refine || location.hash === '#compare' ? 'compare' : 'inspect');
+    if (refine && pairExample !== 'refine') loadPairDemo('refine');
+  }
+  window.addEventListener('hashchange', readLocation);
   for (const side of sides) {
     const input = get(side + '-input');
     get('open-' + side).addEventListener('click', () => input.click());
@@ -490,7 +603,16 @@ import { compareResults, formatComparisonMarkdown } from '../src/compare.mjs';
       input.value = '';
     });
   }
-  get('pair-demo').addEventListener('click', loadPairDemo);
+  get('pair-demo').addEventListener('click', () => {
+    loadPairDemo();
+    if (location.hash === '#refine') history.replaceState(null, '', '#compare');
+    get('open-before').focus();
+  });
+  get('replay-refine').addEventListener('click', () => {
+    loadPairDemo('refine');
+    if (location.hash !== '#refine') location.hash = 'refine';
+    get('compare-ignore-traceparent').focus();
+  });
   function reanalyzePair() {
     for (const side of sides) {
       if (pair[side]) pair[side].result = pairResult(pair[side].har);
@@ -502,8 +624,14 @@ import { compareResults, formatComparisonMarkdown } from '../src/compare.mjs';
   get('pair-window').addEventListener('change', reanalyzePair);
   get('compare-ignore-traceparent').addEventListener('change', reanalyzePair);
   get('more-routes').addEventListener('click', () => {
+    const firstNew = visibleRoutes;
     visibleRoutes += 40;
     showRoutes();
+    const row = get('route-changes').querySelectorAll('tbody th')[firstNew];
+    if (row) {
+      row.tabIndex = -1;
+      row.focus();
+    }
   });
 
   get('open-file').addEventListener('click', () => get('file-input').click());
@@ -511,7 +639,10 @@ import { compareResults, formatComparisonMarkdown } from '../src/compare.mjs';
     readFile(event.target.files[0]);
     event.target.value = '';
   });
-  get('load-demo').addEventListener('click', useDemo);
+  get('load-demo').addEventListener('click', () => {
+    useDemo();
+    get('open-file').focus();
+  });
   function reanalyzeInspect() {
     result = inspectResult(currentHar);
     currentId = undefined;
@@ -519,6 +650,7 @@ import { compareResults, formatComparisonMarkdown } from '../src/compare.mjs';
     visibleGroups = 30;
     copyTicket++;
     get('copy-label').textContent = 'Copy report';
+    message('');
     showSummary();
     showGroups();
   }
@@ -530,8 +662,10 @@ import { compareResults, formatComparisonMarkdown } from '../src/compare.mjs';
     showGroups();
   }));
   get('more-groups').addEventListener('click', () => {
+    const firstNew = visibleGroups;
     visibleGroups += 30;
     showGroups();
+    get('group-list').children[firstNew]?.focus();
   });
   get('copy-report').addEventListener('click', async () => {
     const report = mode === 'compare' ? formatComparisonMarkdown(comparison) : formatMarkdown(result);
@@ -541,6 +675,7 @@ import { compareResults, formatComparisonMarkdown } from '../src/compare.mjs';
       await navigator.clipboard.writeText(report);
       copied = true;
     } catch {
+      if (ticket !== copyTicket) return;
       const field = make('textarea');
       field.value = report;
       field.className = 'clipboard-field';
@@ -554,16 +689,16 @@ import { compareResults, formatComparisonMarkdown } from '../src/compare.mjs';
     if (copied) {
       message('');
       get('copy-label').textContent = 'Copied!';
+      announce(mode === 'compare' ? 'Comparison copied.' : 'Report copied.');
       window.setTimeout(() => {
         if (ticket === copyTicket) get('copy-label').textContent = mode === 'compare' ? 'Copy comparison' : 'Copy report';
       }, 2200);
     } else {
       message('The browser blocked clipboard access. Select and copy the report below.');
-      const field = make('textarea', 'manual-copy');
-      field.readOnly = true;
+      const field = get('manual-copy');
+      field.hidden = false;
       field.value = report;
-      field.setAttribute('aria-label', 'Markdown report');
-      get('message').append(field);
+      field.focus();
       field.select();
     }
   });
@@ -607,5 +742,5 @@ import { compareResults, formatComparisonMarkdown } from '../src/compare.mjs';
     }
   });
   useDemo();
-  if (location.hash === '#compare') switchMode('compare');
+  readLocation();
 })();

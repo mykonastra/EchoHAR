@@ -1,0 +1,23 @@
+name: EchoHAR repeat regression check
+description: Compare two browser captures and write a URL-free repeat report to the job summary.
+inputs:
+  before:
+    description: Path to the baseline HAR in the workspace.
+    required: true
+  after:
+    description: Path to the candidate HAR in the workspace.
+    required: true
+  window_ms:
+    description: Maximum gap between request starts, in milliseconds.
+    default: '5000'
+  ignore_traceparent:
+    description: Allow requests to match across traceparent values when Vary permits it.
+    default: 'false'
+outputs:
+  verdict:
+    description: clear, regression, inconclusive, or error.
+  exit_code:
+    description: Numeric status from the EchoHAR comparison gate.
+runs:
+  using: node24
+  main: bin/action.mjs

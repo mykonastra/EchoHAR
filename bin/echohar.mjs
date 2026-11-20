@@ -5,6 +5,14 @@ import { demoHar, fixedDemoHar } from '../src/demo.mjs';
 import { formatMarkdown, publicReport } from '../src/report.mjs';
 import { compareResults, formatComparisonMarkdown, publicComparison } from '../src/compare.mjs';
 
+process.stdout.on('error', error => {
+  // A downstream reader such as head may finish before it consumes the full report.
+  if (error.code !== 'EPIPE') {
+    process.stderr.write('echohar: could not write the report.\n');
+    process.exitCode = 2;
+  }
+});
+
 const help = `EchoHAR — find repeated requests in a browser capture
 
   echohar <capture.har> [options]
@@ -18,10 +26,12 @@ const help = `EchoHAR — find repeated requests in a browser capture
                         Output format (default markdown)
   --include-endpoints   Include host and path in the output; review before sharing
   --ignore-traceparent  Ignore traceparent when matching unless a response varies on it
-  --fail-on-overlap     Exit 1 for a confirmed overlap, 3 if traceparent may hide repeats
+  --fail-on-overlap     Exit 1 for a confirmed overlap. Exit 3 for no eligible calls,
+                        unusable entries, or tracing/timing that could hide an overlap
   --fail-on-regression  With --compare, exit 1 if comparable repeats or overlaps rise.
                         Exit 3 if no route is shared, a repeat-bearing route lacks
-                        comparable coverage, or traceparent may hide repeats
+                        comparable coverage or timing, entries are unusable, or traceparent
+                        may hide repeats
   -h, --help            Print usage
 
 Exit codes: 0 success, 1 gate triggered, 2 usage or input error, 3 inconclusive gate.
@@ -70,33 +80,38 @@ function parseArgs(args) {
 
 async function loadHar(source) {
   if (source.demo) return source.demo === 'after' ? fixedDemoHar : demoHar;
-  let raw;
+  let bytes;
   if (source.path === '-') {
     const chunks = [];
     for await (const chunk of process.stdin) chunks.push(chunk);
-    raw = Buffer.concat(chunks).toString('utf8');
+    bytes = Buffer.concat(chunks);
   } else {
     try {
-      raw = await readFile(source.path, 'utf8');
+      bytes = await readFile(source.path);
     } catch {
       throw Error('Could not read the capture. Check the file path and permissions.');
     }
   }
   try {
-    return JSON.parse(raw.replace(/^\uFEFF/, ''));
+    return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
   } catch {
-    throw Error('Invalid JSON. Export a HAR file from the browser Network panel.');
+    throw Error('Invalid UTF-8 JSON. Export a HAR file from the browser Network panel.');
   }
 }
 
 async function compareCaptures(opts) {
-  const [before, after] = await Promise.all(opts.sources.map(async (source, index) => {
+  // Validate a named input first so an unreadable file cannot leave the CLI
+  // waiting on an open stdin pipe after it has already reported an error.
+  const order = opts.sources[0].path === '-' ? [1, 0] : [0, 1];
+  const results = [];
+  for (const index of order) {
     try {
-      return analyzeHar(await loadHar(source), opts);
+      results[index] = analyzeHar(await loadHar(opts.sources[index]), opts);
     } catch (error) {
       throw Error((index ? 'After' : 'Before') + ' capture: ' + error.message);
     }
-  }));
+  }
+  const [before, after] = results;
   const comparison = compareResults(before, after);
   const output = opts.format === 'json'
     ? JSON.stringify(publicComparison(comparison, opts), null, 2) + '\n'
@@ -107,8 +122,13 @@ async function compareCaptures(opts) {
   if (counts.increased || counts.mixed) {
     process.stderr.write('echohar: repeats or overlaps increased on a shared route.\n');
     process.exitCode = 1;
+  } else if (before.unusableEntries || after.unusableEntries) {
+    unusableInconclusive();
   } else if (before.traceSplit || after.traceSplit) {
     traceInconclusive();
+  } else if (counts.timingUnknown) {
+    process.stderr.write('echohar: incomplete timing prevents an overlap comparison.\n');
+    process.exitCode = 3;
   } else if (!coverage.sharedRoutes || counts.baselineOnly || counts.candidateOnly || counts.coverageChanged) {
     process.stderr.write('echohar: inconclusive coverage. Record the same action on both sides.\n');
     process.exitCode = 3;
@@ -117,6 +137,11 @@ async function compareCaptures(opts) {
 
 function traceInconclusive() {
   process.stderr.write('echohar: strict header matching left the check inconclusive. See the report.\n');
+  process.exitCode = 3;
+}
+
+function unusableInconclusive() {
+  process.stderr.write('echohar: malformed capture entries prevent a complete check. Export a fresh capture.\n');
   process.exitCode = 3;
 }
 
@@ -132,7 +157,14 @@ try {
     process.stdout.write(output);
     if (opts.failOnOverlap) {
       if (result.overlapCount > 0) process.exitCode = 1;
-      else if (result.traceSplit) traceInconclusive();
+      else if (result.unusableEntries) unusableInconclusive();
+      else if (result.traceOverlapSplit) traceInconclusive();
+      else if (!result.eligibleRequests || result.unknownOverlapCount) {
+        process.stderr.write(!result.eligibleRequests
+          ? 'echohar: no eligible requests were available for the overlap check.\n'
+          : 'echohar: incomplete timing prevents an overlap decision.\n');
+        process.exitCode = 3;
+      }
     }
   }
 } catch (error) {

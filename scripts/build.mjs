@@ -19,16 +19,16 @@ function replaceOnce(template, pattern, generate) {
   if (!pattern.test(template)) throw Error('Missing template marker: ' + pattern);
   return template.replace(pattern, generate);
 }
-const [template, css, analysis, demo, report, compare, app] = await Promise.all([
-  read('web/index.html'), read('web/styles.css'), wrapModule('src/analyze.mjs', ['analyzeHar', 'sameResourceCoverage']),
-  wrapModule('src/demo.mjs', ['demoHar', 'fixedDemoHar']), wrapModule('src/report.mjs', ['formatMarkdown']),
+const [template, css, analysis, demo, refine, report, compare, app] = await Promise.all([
+  read('web/index.html'), read('web/styles.css'), wrapModule('src/analyze.mjs', ['analyzeHar', 'compareResourceEvidence']),
+  wrapModule('src/demo.mjs', ['demoHar', 'fixedDemoHar']), wrapModule('src/refine-case.mjs', ['refineTraces']), wrapModule('src/report.mjs', ['formatMarkdown']),
   wrapModule('src/compare.mjs', ['compareResults', 'formatComparisonMarkdown'], [
-    "import { sameResourceCoverage } from './analyze.mjs';",
+    "import { compareResourceEvidence } from './analyze.mjs';",
   ]), read('web/app.mjs'),
 ]);
-const entry = app.replace(/^import\s*\{[^}]+\}\s*from\s*['"]\.\.\/src\/(?:analyze|demo|report|compare)\.mjs['"];?\s*$/gm, '');
+const entry = app.replace(/^import\s*\{[^}]+\}\s*from\s*['"]\.\.\/src\/(?:analyze|demo|refine-case|report|compare)\.mjs['"];?\s*$/gm, '');
 if (/^(?:import|export)\s/m.test(entry)) throw Error('Unexpected module in browser entry point.');
-const script = [analysis, demo, report, compare, entry].join('\n\n').replace(/<\/script/gi, '<\\/script');
+const script = [analysis, demo, refine, report, compare, entry].join('\n\n').replace(/<\/script/gi, '<\\/script');
 const policy = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'";
 let html = replaceOnce(template, /<head>/i, () => `<head>\n  <meta http-equiv="Content-Security-Policy" content="${policy}">`);
 html = replaceOnce(html, /<link\b[^>]*href=["'](?:\.\/)?styles\.css["'][^>]*>/i, () => `<style>\n${css}\n</style>`);

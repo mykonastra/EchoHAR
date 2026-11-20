@@ -4,9 +4,9 @@
 
 Open a HAR from your browser, follow an overlapping request to its call site, then compare the same action after a code change. Paste the URL-free report into a pull request. EchoHAR runs from one offline HTML file and also ships a CLI.
 
-[Standalone inspector](index.html) · [中文说明](README.zh-CN.md) · [Run the live storefront](examples/live/README.md)
+[Download the HTML](index.html) · [中文说明](README.zh-CN.md) · [GitHub Action](#use-it-in-github-actions) · [Live storefront](examples/live/README.md)
 
-**A bug you can replay.** With Refine 4.58.0, opening a list sent one GET. Version 5.0.6 sent two in the same React development session setup. Both runs rendered the same post. Compare the real captures in the browser or run the CLI against them. [Four recordings from Refine issue 7132](examples/refine-7132/README.md)
+**A bug you can replay.** With Refine 4.58.0, opening a list sent one GET. Version 5.0.6 sent two in the same React development setup. Both runs rendered the same post. In **Compare**, click **Replay Refine #7132**, then select **Ignore traceparent** to see the repeat in the recordings with tracing enabled. [Four recordings and upstream fix](examples/refine-7132/README.md)
 
 ![EchoHAR comparing a pair of storefront captures. Recommendation calls drop from three to one. Cart and config remain unchanged.](docs/comparison.png)
 
@@ -30,7 +30,7 @@ To record the traffic yourself, run `node examples/live/server.mjs` and open the
 2. Select the recommendations group. Its three requests start at **0, 25 and 75 ms**. The original takes **450 ms**, so both repeats are already in flight before it finishes. They account for **160 KiB** of recorded transfer. The call sites point to `product-grid.js:48` and `product-card.js:72`.
 3. Select the config group. Its second read happens **2.46 seconds** later and comes from memory cache at **0 B**. Switch the repeat window to **1 second** and this group disappears.
 
-To inspect your site, record one interaction in the browser Network panel and export a HAR. Drop it onto the inspector. **Copy report** copies the whole analysis using group IDs, ready to paste into an issue. [Chrome’s HAR export guide](https://developer.chrome.com/docs/devtools/network/reference#save-as-har)
+To inspect your site, record one interaction in the browser Network panel and export a HAR. Drop it onto the inspector. **Copy report** copies the whole analysis using group IDs, ready to paste into an issue. Hosting the same HTML on GitHub Pages also works; open the site with the fragment `#refine` to share the recorded case. [Chrome HAR export](https://developer.chrome.com/docs/devtools/network/reference#save-as-har) · [GitHub Pages setup](https://docs.github.com/en/pages/getting-started-with-github-pages/configuring-a-publishing-source-for-your-github-pages-site)
 
 <details>
 <summary>View the request timeline</summary>
@@ -39,7 +39,24 @@ To inspect your site, record one interaction in the browser Network panel and ex
 
 </details>
 
-## Use it in CI
+## Use it in GitHub Actions
+
+The [action](action.yml) compares two HARs from the same test scenario and writes the redacted report to the job summary. It runs the bundled CLI using the runner’s JavaScript action runtime. Place this step after the test has produced the baseline and candidate files.
+
+```yaml
+- name: Check repeated network calls
+  id: echohar
+  uses: ./ # In a checkout of EchoHAR; use the published repository@ref from another repo.
+  with:
+    before: captures/before.har
+    after: captures/after.har
+    window_ms: '5000'
+    ignore_traceparent: 'false'
+```
+
+The step outputs `verdict` (`clear`, `regression`, `inconclusive`, `error`) and `exit_code`. Only `clear` passes the job step. The action reads the supplied files and needs no repository write permissions. [Tested workflow example](.github/workflows/ci.yml)
+
+## Use the CLI
 
 The CLI requires Node.js 22 or newer. Run it directly from the checkout without installing packages.
 
@@ -60,7 +77,7 @@ node bin/echohar.mjs --compare examples/storefront.har examples/storefront.after
 node bin/echohar.mjs capture.har --format json
 ```
 
-Exit code **0** means the requested command succeeded. With a gate enabled, **1** means an observed overlap (single capture) or an increase in repeats or overlaps on a comparable route (two captures). **3** means inconclusive. Causes include ambiguous trace headers, no shared route, or a repeat-bearing route with different coverage. A confirmed finding takes precedence. **2** means input or usage error. Both gates print the report to stdout. [See the GitHub Actions example](.github/workflows/ci.yml)
+Exit code **0** means the requested command succeeded. With a gate enabled, **1** means an observed overlap (single capture) or an increase in repeats or overlaps on a comparable route or resource (two captures). **3** means inconclusive. Causes include missing eligible observations, insufficient timing data, ambiguous trace headers and changed coverage. A confirmed finding takes precedence. **2** means input or usage error. Both gates print the report to stdout.
 
 ## Reading the results
 
@@ -75,7 +92,9 @@ EchoHAR matches the HTTP method, canonical full URL (including query order and v
 
 When a capture includes Chrome initiator metadata, the request table shows the source file and line. Repeated requests can be deliberate. Check the call site, retry logic and freshness requirements before removing a call. Sanitized HARs can omit credentials. When only `traceparent` splits nearby calls, strict mode warns you. **Ignore traceparent** (CLI `--ignore-traceparent`) groups those calls unless the response specifies `Vary: traceparent` or `Vary: *`. Authentication, cookies and other request headers still participate in matching.
 
-Comparison counts repeats within each capture first, then groups observations by method, origin and path. Deltas on repeat-bearing routes require the same set of exact resource URLs, including query values, and matching availability of a successful response (HTTP 2xx or 304) for each URL. A switch from English to French content via a query parameter, or from a successful load to a single HTTP 500, yields **Coverage changed**. A byte delta also requires every repeat to have a known transfer size. Reports omit query values. Check application output separately.
+Comparison counts repeats within each capture, then displays a route per method, origin and path. Under each route it compares exact URLs and recorded representation details, including credentials, language, range and request fields named by `Vary`. Changing credentials between runs can make a route inconclusive. Signed URLs with changing query values also change coverage. If a resource returned HTTP 2xx or 304 in only one recording, coverage changed even if both recordings contain its URL. An increase on one resource and a decrease on another are marked mixed even if the route totals are equal.
+
+Duration and transfer size are separate measurements. Unknown timing can leave an overlap undecidable. Byte deltas require known sizes on every repeat. Reports omit private matching values. Check application output separately.
 
 ## What the report contains
 
