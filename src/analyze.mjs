@@ -8,24 +8,26 @@ export function compareResourceEvidence(before, after, method, endpoint) {
   const initial = captureResources.get(before)?.get(key);
   const current = captureResources.get(after)?.get(key);
   if (!initial || !current) throw new TypeError('Expected original analysis results with shared resource coverage.');
-  if (initial.size !== current.size) return null;
+  let sharedResources = 0;
   let rises = false;
   let falls = false;
   let possibleRise = false;
   let imprecise = false;
   for (const [resource, left] of initial) {
     const right = current.get(resource);
-    if (!right || !left.comparable || !right.comparable || left.success !== right.success) return null;
+    if (!right || !left.comparable || !right.comparable || left.success !== right.success) continue;
+    sharedResources++;
     rises ||= right.repeats > left.repeats || right.overlaps > left.overlaps + left.unknown;
     falls ||= right.repeats < left.repeats || left.overlaps > right.overlaps + right.unknown;
     possibleRise ||= right.overlaps + right.unknown > left.overlaps;
     imprecise ||= Boolean(left.unknown || right.unknown);
   }
-  return { rises, falls, possibleRise, imprecise };
+  return { sharedResources, complete: sharedResources === initial.size && sharedResources === current.size,
+    rises, falls, possibleRise, imprecise };
 }
 
 export function sameResourceCoverage(before, after, method, endpoint) {
-  return compareResourceEvidence(before, after, method, endpoint) !== null;
+  return compareResourceEvidence(before, after, method, endpoint).complete;
 }
 
 function timestampNs(value) {
@@ -109,7 +111,6 @@ function initiatorLocation(initiator) {
   return initiator?.type === 'parser' ? sourceLocation(initiator) : undefined;
 }
 
-const defaultVariantFields = new Set(['accept', 'accept-language', 'authorization', 'proxy-authorization', 'cookie', 'range']);
 const fieldName = /^[!#$%&'*+.^_`|~0-9a-z-]+$/i;
 
 function varyFields(headers) {
@@ -168,16 +169,17 @@ function parseRequest(entry, index) {
   const cacheFlag = entry._fromCache ?? response?._fromCache;
   const key = fields => JSON.stringify([entry.pageref, request.method, url.href, fields, cookies]);
   const identity = key(headers);
-  let traceIdentity = identity;
   const vary = varyFields(response?.headers);
   const protectedVary = vary === null || vary.includes('traceparent');
   const hasTrace = headers?.some(([name]) => name === 'traceparent');
-  if (protectedVary) traceIdentity = 'vary ' + identity;
-  else if (hasTrace) traceIdentity = key(headers.filter(([name]) => name !== 'traceparent'));
+  const plainHeaders = hasTrace ? headers.filter(([name]) => name !== 'traceparent') : headers;
+  const traceIdentity = hasTrace ? key(plainHeaders) : identity;
+  // Custom headers can select a tenant, credential or representation. Keep every
+  // recorded field private, excluding only the known tracing header when safe.
+  const resourceKey = JSON.stringify([url.href, vary, cookies, plainHeaders]);
   return {
-    identity, traceIdentity, relaxedTrace: hasTrace && !protectedVary,
-    resourceKey: JSON.stringify([url.href, vary, cookies,
-      headers?.filter(([name]) => defaultVariantFields.has(name) || vary?.includes(name))]),
+    identity, traceIdentity, hasTrace, protectedVary, resourceKey,
+    strictResourceKey: hasTrace ? JSON.stringify([url.href, vary, cookies, headers]) : resourceKey,
     comparable: vary !== null,
     method: request.method,
     endpoint: url.origin + url.pathname,
@@ -288,27 +290,36 @@ export function analyzeHar(har, { windowMs = 5000, ignoreTraceparent = false } =
   const windowNs = BigInt(windowMs) * nsPerMs;
   const resources = new Map();
   const traceCandidates = new Set();
-  let eligibleRequests = 0;
+  const protectedCohorts = new Set();
+  const eligible = [];
   let unusableEntries = 0;
   for (let i = 0; i < entries.length; i++) {
     const row = parseRequest(entries[i], i);
     if (row === undefined) unusableEntries++;
     if (!row) continue;
-    const identity = ignoreTraceparent ? row.traceIdentity : row.identity;
+    if (row.protectedVary) protectedCohorts.add(row.traceIdentity);
+    eligible.push(row);
+  }
+  for (const row of eligible) {
+    // A Vary on either response protects the entire otherwise matching cohort.
+    // This keeps identical requests together even when their response metadata differs.
+    const protectedTrace = protectedCohorts.has(row.traceIdentity);
+    const identity = ignoreTraceparent && !protectedTrace ? row.traceIdentity : row.identity;
     if (!byIdentity.has(identity)) byIdentity.set(identity, []);
     byIdentity.get(identity).push(row);
-    if (!ignoreTraceparent && row.relaxedTrace) traceCandidates.add(row.traceIdentity);
+    if (!ignoreTraceparent && row.hasTrace && !protectedTrace) traceCandidates.add(row.traceIdentity);
     const key = row.method + ' ' + row.endpoint;
     if (!resources.has(key)) resources.set(key, new Map());
     const urls = resources.get(key);
     const successful = (row.status >= 200 && row.status < 300) || row.status === 304;
-    if (!urls.has(row.resourceKey)) {
-      urls.set(row.resourceKey, { comparable: row.comparable, success: false, repeats: 0, overlaps: 0, unknown: 0 });
+    const resourceKey = protectedTrace ? row.strictResourceKey : row.resourceKey;
+    if (!urls.has(resourceKey)) {
+      urls.set(resourceKey, { comparable: row.comparable, success: false, repeats: 0, overlaps: 0, unknown: 0 });
     }
-    row.resourceStats = urls.get(row.resourceKey);
+    row.resourceStats = urls.get(resourceKey);
     row.resourceStats.success ||= successful;
-    eligibleRequests++;
   }
+  const eligibleRequests = eligible.length;
 
   const clusters = [];
   // Keep singleton routes visible when comparing captures. A missing route and a

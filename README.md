@@ -4,11 +4,18 @@
 
 Open a HAR from your browser, follow an overlapping request to its call site, then compare the same action after a code change. Paste the URL-free report into a pull request. EchoHAR runs from one offline HTML file and also ships a CLI.
 
-[Download the HTML](index.html) · [中文说明](README.zh-CN.md) · [GitHub Action](#use-it-in-github-actions) · [Live storefront](examples/live/README.md)
+[Standalone HTML file](index.html) · [中文说明](README.zh-CN.md) · [GitHub Action](#use-it-in-github-actions) · [Live storefront](examples/live/README.md)
 
-**A bug you can replay.** With Refine 4.58.0, opening a list sent one GET. Version 5.0.6 sent two in the same React development setup. Both runs rendered the same post. In **Compare**, click **Replay Refine #7132**, then select **Ignore traceparent** to see the repeat in the recordings with tracing enabled. [Four recordings and upstream fix](examples/refine-7132/README.md)
+**A bug you can replay.** With Refine 4.58.0, opening a list sent one GET. Version 5.0.6 sent two in the same React development setup. Both runs rendered the same post. In **Compare**, click **Replay Refine #7132**, then select **Ignore traceparent** to see the repeat in the recordings with tracing enabled. [Four recordings and upstream fix](examples/refine-7132/README.md) · [Record the case yourself](examples/refine-7132/README.md#record-fresh-captures-with-refine)
 
-![EchoHAR comparing a pair of storefront captures. Recommendation calls drop from three to one. Cart and config remain unchanged.](docs/comparison.png)
+![EchoHAR showing that the same list action sent one GET in Refine 4.58.0 and two overlapping GETs in 5.0.6.](docs/comparison.png)
+
+<details>
+<summary>Watch the recorded case in nine seconds</summary>
+
+![Replay Refine #7132, inspect the strict trace warning, then enable Ignore traceparent to reveal the additional request.](docs/refine-replay.gif)
+
+</details>
 
 ## See a fix in 30 seconds
 
@@ -20,7 +27,7 @@ Download [index.html](index.html) with GitHub’s **Download raw file** button a
 | Calls overlapping a prior request on that route | 2 | 0 |
 | Known transfer on repeat calls to that route | 160 KiB | 0 B |
 
-The cart still has a repeat, so the page-wide overlap count falls from three to one. For your own comparison, record the same action twice, then load each HAR into its slot. A route missing from one capture is marked **Before only** or **After only**. Check the interaction’s visible result separately.
+The cart still has a repeat, so the page-wide overlap count falls from three to one. For your own comparison, record the same action twice, then load each HAR into its slot. The table shows routes with a repeat in either run. A repeat-bearing route missing from one capture is marked **Before only** or **After only**. Check the interaction’s visible result separately.
 
 To record the traffic yourself, run `node examples/live/server.mjs` and open the URL it prints. Click **Load product** with each request strategy. Three widgets render the same title, price and stock in both runs. Sharing one in-flight promise changes the product endpoint from three GETs to one. [Walk through the reproduction](examples/live/README.md)
 
@@ -41,7 +48,7 @@ To inspect your site, record one interaction in the browser Network panel and ex
 
 ## Use it in GitHub Actions
 
-The [action](action.yml) compares two HARs from the same test scenario and writes the redacted report to the job summary. It runs the bundled CLI using the runner’s JavaScript action runtime. Place this step after the test has produced the baseline and candidate files.
+The [action](action.yml) compares two HARs from the same test scenario and writes the redacted report to the job summary. Run the same browser test against the baseline and the proposed change, using the same site origin and fixture data. Assert the visible outcome in both runs. If you use Playwright, give each browser context its own `recordHar.path` and close it to flush the file. [Working capture example](qa/browser/run.mjs)
 
 ```yaml
 - name: Check repeated network calls
@@ -54,7 +61,7 @@ The [action](action.yml) compares two HARs from the same test scenario and write
     ignore_traceparent: 'false'
 ```
 
-The step outputs `verdict` (`clear`, `regression`, `inconclusive`, `error`) and `exit_code`. Only `clear` passes the job step. The action reads the supplied files and needs no repository write permissions. [Tested workflow example](.github/workflows/ci.yml)
+In an application checkout, a vendored copy under `.ci/echohar` uses `uses: ./.ci/echohar`. A published copy can be referenced directly by its repository and commit. The step outputs `verdict` (`clear`, `regression`, `inconclusive`, `error`) and `exit_code`. Only `clear` passes the job step. The action needs no repository write permissions. [Workflow example](.github/workflows/ci.yml)
 
 ## Use the CLI
 
@@ -92,9 +99,9 @@ EchoHAR matches the HTTP method, canonical full URL (including query order and v
 
 When a capture includes Chrome initiator metadata, the request table shows the source file and line. Repeated requests can be deliberate. Check the call site, retry logic and freshness requirements before removing a call. Sanitized HARs can omit credentials. When only `traceparent` splits nearby calls, strict mode warns you. **Ignore traceparent** (CLI `--ignore-traceparent`) groups those calls unless the response specifies `Vary: traceparent` or `Vary: *`. Authentication, cookies and other request headers still participate in matching.
 
-Comparison counts repeats within each capture, then displays a route per method, origin and path. Under each route it compares exact URLs and recorded representation details, including credentials, language, range and request fields named by `Vary`. Changing credentials between runs can make a route inconclusive. Signed URLs with changing query values also change coverage. If a resource returned HTTP 2xx or 304 in only one recording, coverage changed even if both recordings contain its URL. An increase on one resource and a decrease on another are marked mixed even if the route totals are equal.
+Comparison counts repeats within each capture, then displays a route per method, origin and path. Under each route it checks exact URLs, recorded cookies, request headers and response `Vary`. The cross-capture key excludes `traceparent` unless protected by `Vary`. Rotating a custom API key, changing a signed URL, or switching user agents can make a comparison inconclusive. An HTTP 2xx or 304 on only one side changes response coverage. If a shared resource gets worse while a sibling changes coverage, EchoHAR reports the observed increase and withholds the route-wide delta. Opposing resource changes are marked **Mixed** even when their totals cancel out.
 
-Duration and transfer size are separate measurements. Unknown timing can leave an overlap undecidable. Byte deltas require known sizes on every repeat. Reports omit private matching values. Check application output separately.
+Unknown timing can leave an overlap undecidable. **No increase** means the timing bounds rule out a regression even though the exact change is unknown. Byte deltas require known sizes on every repeat. A shared path alone is insufficient to pass the gate when the captures have no comparable resource. Reports omit private matching values. Check application output separately.
 
 ## What the report contains
 

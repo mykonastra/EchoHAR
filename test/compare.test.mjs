@@ -22,7 +22,7 @@ test('a route still observed once confirms zero repeats after the change', () =>
   const before = capture(calls('/feed', [0, 10, 20]), calls('/health', [90]));
   const after = capture(calls('/feed', [1]), calls('/health', [100]));
   const diff = compareResults(before, after);
-  assert.deepEqual(diff.coverage, { beforeRoutes: 2, afterRoutes: 2, sharedRoutes: 2 });
+  assert.deepEqual(diff.coverage, { beforeRoutes: 2, afterRoutes: 2, sharedRoutes: 2, sharedResources: 2 });
   assert.deepEqual(diff.counts, { reduced: 1, increased: 0, mixed: 0, unchanged: 0, baselineOnly: 0, candidateOnly: 0, coverageChanged: 0 });
   assert.deepEqual(diff.rows, [{
     id: 'R01', method: 'GET', endpoint: origin + '/feed', state: 'reduced',
@@ -36,7 +36,7 @@ test('one-sided routes include coverage but no directional or byte deltas', () =
   const before = capture(calls('/feed', [0, 10]), calls('/health', [20]));
   const after = capture(calls('/feed', [0, 10], { method: 'HEAD' }), calls('/health', [50]), calls('/single', [20]));
   const diff = compareResults(before, after);
-  assert.deepEqual(diff.coverage, { beforeRoutes: 2, afterRoutes: 3, sharedRoutes: 1 });
+  assert.deepEqual(diff.coverage, { beforeRoutes: 2, afterRoutes: 3, sharedRoutes: 1, sharedResources: 1 });
   assert.equal(diff.counts.baselineOnly, 1);
   assert.equal(diff.counts.candidateOnly, 1);
   assert.equal(diff.counts.reduced + diff.counts.increased, 0);
@@ -125,7 +125,7 @@ test('Markdown and JSON omit routes and source metadata unless explicitly allowe
     assert.match(output, /private-store\.example\/private-path/);
     assert.doesNotMatch(output, /hidden-/);
   }
-  assert.deepEqual(publicComparison(comparison).coverage, { beforeRoutes: 1, afterRoutes: 1, sharedRoutes: 1 });
+  assert.deepEqual(publicComparison(comparison).coverage, { beforeRoutes: 1, afterRoutes: 1, sharedRoutes: 1, sharedResources: 1 });
   assert.match(formatComparisonMarkdown(comparison), /1 shared/);
 });
 
@@ -134,7 +134,7 @@ test('rejects incompatible windows and missing coverage; keeps empty results val
   assert.throws(() => compareResults(empty, { ...empty, windowMs: 1 }), /same repeat window/);
   assert.throws(() => compareResults({ ...empty, routes: undefined }, empty), /route coverage/);
   const result = compareResults(empty, empty);
-  assert.deepEqual(result.coverage, { beforeRoutes: 0, afterRoutes: 0, sharedRoutes: 0 });
+  assert.deepEqual(result.coverage, { beforeRoutes: 0, afterRoutes: 0, sharedRoutes: 0, sharedResources: 0 });
   assert.deepEqual(result.rows, []);
   assert.match(formatComparisonMarkdown(result), /Neither capture contains repeated requests/);
 });

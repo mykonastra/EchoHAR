@@ -37,12 +37,13 @@ function escapeCell(value) {
 
 export function formatMarkdown(result, options = {}) {
   const r = publicReport(result, options);
+  const quantity = (n, one, many = one + 's') => n + ' ' + (n === 1 ? one : many);
   const lines = [
     '## EchoHAR · Repeated request report',
     '',
-    `Analyzed ${r.eligibleRequests} eligible requests out of ${r.totalEntries} entries with a ${r.windowMs} ms window.`,
+    `Analyzed ${quantity(r.eligibleRequests, 'eligible request')} out of ${quantity(r.totalEntries, 'entry', 'entries')} with a ${r.windowMs} ms window.`,
     '',
-    `**${r.repeatCount} repeats** in ${r.groups.length} groups. ${r.overlapCount} started while an earlier request in the group was still in flight.`,
+    `**${quantity(r.repeatCount, 'repeat')}** in ${quantity(r.groups.length, 'group')}. ${r.overlapCount} started while an earlier request in the group was still in flight.`,
     `Known transfer on repeats: **${r.repeatBytes} bytes**. Repeats with unknown transfer size: ${r.unknownByteCount}.`,
   ];
   if (r.ignoreTraceparent) lines.push('', 'Matching ignored traceparent unless the response declared it in Vary or declared Vary: *.');

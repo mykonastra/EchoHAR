@@ -29,3 +29,26 @@ node bin/echohar.mjs --compare examples/refine-7132/v4-traced.har examples/refin
 # Exit 1. Both calls match after excluding the trace header.
 node bin/echohar.mjs --compare examples/refine-7132/v4-traced.har examples/refine-7132/v5-traced.har --ignore-traceparent --fail-on-regression
 ```
+
+## Record fresh captures with Refine
+
+From the EchoHAR repository root, run these commands with Node.js 22 or newer. The example installs its own dependencies.
+
+```sh
+cd examples/refine-7132/reproduce
+npm ci
+npx --no-install playwright-core install chromium
+npm run record
+```
+
+If you have Chrome installed, set `ECHOHAR_CHROME` to its executable path and skip the browser download. A minimal Linux host may also need Chromium’s system libraries. Playwright can install them with `npx --no-install playwright-core install --with-deps chromium`.
+
+The recorder starts a loopback server on one port and mounts the list in a fresh browser context for each capture. Both bundles use the same React component and data provider. The provider uses the same fetch in both runs, without forwarding an abort signal. [Example app](reproduce/app.jsx)
+
+The lockfile installs both published Refine versions under npm aliases. Version 4.58.0 resolves React Query 4.44.0 and version 5.0.6 resolves React Query 5.81.5. The experiment measures those complete dependency trees. Attributing the change to an individual component requires a separate comparison. [Pinned dependency tree](reproduce/package-lock.json)
+
+In each run, the [recorder](reproduce/record.mjs) waits until the heading **Same post** is visible and network activity settles. It allows the app to contact only the loopback fixture. The server records every GET to `/api/posts`, and Playwright writes the matching HAR without response bodies.
+
+The command prints a fresh output directory under the system temporary directory. To retain a run elsewhere, use `npm run record -- <existing-parent-directory>`. Each run creates a new subdirectory containing the four HARs and **receipts.json**. The JSON includes installed package and browser versions, observed heading text, the server’s request list for each capture, HAR status codes, and CLI results. Open the fresh HARs in EchoHAR to inspect the timings.
+
+A successful run observes **1, 2, 1, 2 GETs** for v4 plain, v5 plain, v4 traced, and v5 traced. The plain comparison returns **1**, the strict traced comparison **3**, and the traced comparison with `--ignore-traceparent` **1**. The recorder checks those expected gate results and exits **0** when all assertions pass.

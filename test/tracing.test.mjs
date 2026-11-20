@@ -62,3 +62,21 @@ test('normalization preserves authentication, cookies, range, other trace header
     assert.equal(analyze(entries, true).repeatCount, 0);
   }
 });
+
+test('ignoring traceparent always preserves strict duplicates in a protected cohort', () => {
+  for (const varyValue of ['traceparent', '*', 'not valid']) {
+    const protectedResponse = {responseHeaders:[pair('vary', varyValue)]};
+    for (const traceId of [null, 1]) {
+      for (const calls of [
+        [request(0, traceId, protectedResponse), request(1, traceId)],
+        [request(0, traceId), request(1, traceId, protectedResponse)],
+      ]) {
+        assert.equal(analyze(calls).overlapCount, 1);
+        assert.equal(analyze(calls, true).overlapCount, 1);
+      }
+    }
+    const blocked = [request(0, 1), request(1, 2), request(2, 3, protectedResponse)];
+    assert.equal(analyze(blocked, true).repeatCount, 0);
+    assert.equal(analyze(blocked).traceSplit, undefined);
+  }
+});

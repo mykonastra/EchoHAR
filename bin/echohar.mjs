@@ -129,7 +129,7 @@ async function compareCaptures(opts) {
   } else if (counts.timingUnknown) {
     process.stderr.write('echohar: incomplete timing prevents an overlap comparison.\n');
     process.exitCode = 3;
-  } else if (!coverage.sharedRoutes || counts.baselineOnly || counts.candidateOnly || counts.coverageChanged) {
+  } else if (!coverage.sharedResources || counts.baselineOnly || counts.candidateOnly || counts.coverageChanged) {
     process.stderr.write('echohar: inconclusive coverage. Record the same action on both sides.\n');
     process.exitCode = 3;
   }

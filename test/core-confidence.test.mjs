@@ -26,7 +26,7 @@ test('opposing resource changes surface even when their route deltas cancel exac
 });
 
 test('cross-capture representation coverage respects credentials, range and named Vary fields', () => {
-  for (const name of ['Authorization', 'Proxy-Authorization', 'Cookie', 'Range', 'Accept', 'Accept-Language', 'X-Region']) {
+  for (const name of ['Authorization', 'Proxy-Authorization', 'Cookie', 'Range', 'Accept', 'Accept-Language', 'X-Region', 'X-API-Key', 'X-Tenant', 'X-Request-Id']) {
     const responseHeaders = name === 'X-Region' ? [field('Vary', 'X-Region')] : [];
     const variants = value => ({headers: [field(name, value)], responseHeaders});
     const before = analyze([call('000', variants('variant-secret-one')), call('001', variants('variant-secret-one'))]);
@@ -39,6 +39,37 @@ test('cross-capture representation coverage respects credentials, range and name
   const before = analyze([call('000', {cookies: [field('sid', 'sid-one')]}), call('001', {cookies: [field('sid', 'sid-one')]})]);
   const after = analyze([call('000', {cookies: [field('sid', 'sid-two')]})]);
   assert.equal(compareResults(before, after).rows[0].state, 'coverage-changed');
+});
+
+test('disjoint singleton variants cannot establish comparable coverage even with shared paths', () => {
+  const diff = compareResults(analyze([call('001')]), analyze([call('001', {subject:'secret-B'})]));
+  assert.equal(diff.coverage.sharedRoutes, 1);
+  assert.equal(diff.coverage.sharedResources, 0);
+  assert.deepEqual(diff.rows, []);
+  assert.match(formatComparisonMarkdown(diff), /no comparable resource variants/i);
+});
+
+test('a comparable sibling with increasing repeats survives partial route coverage', () => {
+  const before = analyze([call('000'), call('100',{subject:'secret-B'})]);
+  const after = analyze([call('000'),call('001'),call('100',{subject:'secret-C'})]);
+  const diff = compareResults(before, after);
+  assert.equal(diff.counts.increased, 1);
+  assert.equal(diff.coverage.sharedResources, 1);
+  const row = diff.rows[0];
+  assert.deepEqual([row.state,row.partialCoverage,row.repeatDelta,row.overlapDelta,row.byteDelta],
+    ['increased',true,null,null,null]);
+  assert.doesNotMatch(display(diff), /secret-[ABC]/);
+  assert.match(formatComparisonMarkdown(diff), /increased on a shared variant/);
+});
+
+test('no-increase rules out a regression even though the exact overlap delta is unknown', () => {
+  const before = analyze([call('000',{time:null}),call('005',{time:0})]);
+  const after = analyze([call('000',{time:0}),call('005',{time:0})]);
+  const comparison = compareResults(before,after);
+  assert.equal(comparison.rows[0].state,'no-increase');
+  assert.equal(comparison.rows[0].overlapDelta,null);
+  assert.equal(publicComparison(comparison).counts.noIncrease,1);
+  assert.equal(compareResults(after,before).rows[0].state,'timing-unknown');
 });
 
 test('wildcard or malformed Vary withholds conclusions; stable named variants allow direction', () => {

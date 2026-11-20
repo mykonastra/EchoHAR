@@ -1,7 +1,7 @@
 import { compareResourceEvidence } from './analyze.mjs';
 
 // Repeats are detected inside each capture before matching aggregate route metrics.
-const stateOrder = ['increased', 'mixed', 'timing-unknown', 'coverage-changed', 'candidate-only', 'reduced', 'baseline-only', 'unchanged'];
+const stateOrder = ['increased', 'mixed', 'timing-unknown', 'coverage-changed', 'candidate-only', 'reduced', 'baseline-only', 'no-increase', 'unchanged'];
 
 function routeKey(method, endpoint) {
   return method + ' ' + endpoint;
@@ -36,7 +36,8 @@ function indexRoutes(result) {
 function classify(evidence) {
   if (evidence.rises && evidence.falls) return 'mixed';
   if (evidence.rises) return 'increased';
-  if (evidence.imprecise && (evidence.possibleRise || !evidence.falls)) return 'timing-unknown';
+  if (evidence.imprecise && evidence.possibleRise) return 'timing-unknown';
+  if (evidence.imprecise && !evidence.falls) return 'no-increase';
   return evidence.falls ? 'reduced' : 'unchanged';
 }
 
@@ -55,29 +56,34 @@ export function compareResults(before, after) {
   const baseline = indexRoutes(before);
   const candidate = indexRoutes(after);
   const counts = { reduced: 0, increased: 0, mixed: 0, unchanged: 0, baselineOnly: 0, candidateOnly: 0, coverageChanged: 0 };
-  const coverage = { beforeRoutes: baseline.size, afterRoutes: candidate.size, sharedRoutes: 0 };
+  const coverage = { beforeRoutes: baseline.size, afterRoutes: candidate.size, sharedRoutes: 0, sharedResources: 0 };
   const rows = [];
   for (const key of new Set([...baseline.keys(), ...candidate.keys()])) {
     const initial = baseline.get(key);
     const current = candidate.get(key);
-    if (initial && current) coverage.sharedRoutes++;
+    const { method, endpoint } = initial ?? current;
+    const evidence = initial && current && compareResourceEvidence(before, after, method, endpoint);
+    if (evidence) {
+      coverage.sharedRoutes++;
+      coverage.sharedResources += evidence.sharedResources;
+    }
     const left = initial?.metrics ?? measurements();
     const right = current?.metrics ?? measurements();
     if (!left.repeatCount && !right.repeatCount) continue;
-    const { method, endpoint } = initial ?? current;
-    const evidence = initial && current && compareResourceEvidence(before, after, method, endpoint);
-    const repeatDelta = evidence ? right.repeatCount - left.repeatCount : null;
-    const overlapDelta = evidence && !evidence.imprecise ? right.overlapCount - left.overlapCount : null;
-    const byteDelta = evidence && left.unknownByteCount === 0 && right.unknownByteCount === 0
+    const repeatDelta = evidence?.complete ? right.repeatCount - left.repeatCount : null;
+    const overlapDelta = evidence?.complete && !evidence.imprecise ? right.overlapCount - left.overlapCount : null;
+    const byteDelta = evidence?.complete && left.unknownByteCount === 0 && right.unknownByteCount === 0
       ? right.repeatBytes - left.repeatBytes : null;
     let state;
     if (!initial) state = 'candidate-only';
     else if (!current) state = 'baseline-only';
-    else if (!evidence) state = 'coverage-changed';
+    else if (!evidence.complete && !evidence.rises) state = 'coverage-changed';
     else state = classify(evidence);
-    rows.push({ id: '', method, endpoint, state, before: left, after: right, repeatDelta, overlapDelta, byteDelta });
+    const partial = evidence && !evidence.complete && evidence.rises;
+    rows.push({ id: '', method, endpoint, state, ...(partial ? { partialCoverage: true } : {}),
+      before: left, after: right, repeatDelta, overlapDelta, byteDelta });
     const countKey = { 'candidate-only': 'candidateOnly', 'baseline-only': 'baselineOnly',
-      'coverage-changed': 'coverageChanged', 'timing-unknown': 'timingUnknown' }[state] ?? state;
+      'coverage-changed': 'coverageChanged', 'timing-unknown': 'timingUnknown', 'no-increase': 'noIncrease' }[state] ?? state;
     counts[countKey] = (counts[countKey] ?? 0) + 1;
   }
   rows.sort((a, b) => {
@@ -99,18 +105,19 @@ function publicMeasures({ requests, repeatCount, overlapCount, unknownOverlapCou
 }
 
 export function publicComparison(comparison, { includeEndpoints = false } = {}) {
-  const { reduced, increased, mixed, unchanged, baselineOnly, candidateOnly, coverageChanged, timingUnknown } = comparison.counts;
-  const { beforeRoutes, afterRoutes, sharedRoutes } = comparison.coverage;
+  const { reduced, increased, mixed, unchanged, baselineOnly, candidateOnly, coverageChanged, timingUnknown, noIncrease } = comparison.counts;
+  const { beforeRoutes, afterRoutes, sharedRoutes, sharedResources } = comparison.coverage;
   return {
     schemaVersion: 1,
     windowMs: comparison.windowMs,
     before: captureTotals(comparison.before),
     after: captureTotals(comparison.after),
     counts: { reduced, increased, mixed, unchanged, baselineOnly, candidateOnly, coverageChanged,
-      ...(timingUnknown ? { timingUnknown } : {}) },
-    coverage: { beforeRoutes, afterRoutes, sharedRoutes },
+      ...(timingUnknown ? { timingUnknown } : {}), ...(noIncrease ? { noIncrease } : {}) },
+    coverage: { beforeRoutes, afterRoutes, sharedRoutes, sharedResources },
     rows: comparison.rows.map(row => ({
       id: row.id, method: row.method, state: row.state,
+      ...(row.partialCoverage ? { partialCoverage: true } : {}),
       ...(includeEndpoints ? { endpoint: row.endpoint } : {}),
       before: publicMeasures(row.before), after: publicMeasures(row.after),
       repeatDelta: row.repeatDelta, overlapDelta: row.overlapDelta, byteDelta: row.byteDelta,
@@ -128,7 +135,7 @@ export function formatComparisonMarkdown(comparison, options = {}) {
   const lines = [
     '## EchoHAR · Capture comparison', '',
     `Repeat window: ${windowMs} ms. Deltas use candidate minus baseline.`, '',
-    `Eligible route coverage: ${coverage.sharedRoutes} shared, ${coverage.beforeRoutes} in baseline, ${coverage.afterRoutes} in candidate.`, '',
+    `Eligible route coverage: ${coverage.sharedRoutes} shared, ${coverage.beforeRoutes} in baseline, ${coverage.afterRoutes} in candidate. Comparable resource variants: ${coverage.sharedResources}.`, '',
     '| Capture | Eligible requests | Repeats | Overlapping repeats | Known repeat bytes | Unknown sizes |',
     '| --- | ---: | ---: | ---: | ---: | ---: |',
   ];
@@ -153,7 +160,8 @@ export function formatComparisonMarkdown(comparison, options = {}) {
     const signed = n => n === null ? '—' : n > 0 ? '+' + n : String(n);
     for (const row of rows) {
       const endpoint = show ? markdownCell(row.endpoint) + ' | ' : '';
-      lines.push(`| ${row.id} | ${row.method} | ${endpoint}${row.state} | ${row.before.requests} → ${row.after.requests} | ${signed(row.repeatDelta)} | ${signed(row.overlapDelta)} | ${signed(row.byteDelta)} |`);
+      const state = row.partialCoverage ? row.state + ' on a shared variant (partial coverage)' : row.state;
+      lines.push(`| ${row.id} | ${row.method} | ${endpoint}${state} | ${row.before.requests} → ${row.after.requests} | ${signed(row.repeatDelta)} | ${signed(row.overlapDelta)} | ${signed(row.byteDelta)} |`);
     }
   } else {
     lines.push('', before.traceSplit || after.traceSplit
@@ -163,6 +171,8 @@ export function formatComparisonMarkdown(comparison, options = {}) {
   if (rows.some(row => row.state === 'mixed')) {
     lines.push('', 'Mixed means at least one metric or resource variant increased while another decreased. Opposing changes can cancel in the route totals.');
   }
+  if (coverage.sharedResources === 0) lines.push('', 'The captures contain no comparable resource variants. The regression check is inconclusive.');
+  if (rows.some(row => row.state === 'no-increase')) lines.push('', 'No-increase means the timing bounds rule out a regression but do not determine the exact change.');
   lines.push('', 'Compare captures of the same action. Comparable routes must cover the same exact URLs, recorded credential and representation variants, and successful-response availability (HTTP 2xx or 304). A wildcard or malformed Vary prevents a comparison. Overlap deltas require complete overlap evidence. Byte deltas require known transfer sizes.');
   return lines.join('\n') + '\n';
 }

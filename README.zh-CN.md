@@ -4,11 +4,18 @@
 
 把浏览器导出的 HAR 文件拖进 EchoHAR，沿时间线查看重复请求和代码调用位置。修改代码后再录一次，就可以对比同一操作的请求次数、重叠数和传输量。工具装在一个 HTML 文件里，双击即可在本机分析，结果可以复制为隐藏网址的 Markdown。
 
-[打开离线工具](index.html) · [English](README.md) · [运行能复现问题的商城](examples/live/README.md)
+[离线工具 HTML 文件](index.html) · [English](README.md) · [运行能复现问题的商城](examples/live/README.md)
 
-**可以复核的真实案例。** 在 React 18 开发严格模式下，Refine 4.58.0 加载列表发出一次 GET，5.0.6 在同样的操作中发出两次，两边都显示了同一篇文章。在 **Compare** 点 **Replay Refine #7132**，再勾选 **Ignore traceparent**，即可查看带追踪头的实录里新增的那次重叠。[四份实录和上游修复](examples/refine-7132/README.md)
+**可以复核的真实案例。** 在 React 18 开发严格模式下，Refine 4.58.0 加载列表发出一次 GET，5.0.6 在同样的操作中发出两次，两边都显示了同一篇文章。在 **Compare** 点 **Replay Refine #7132**，再勾选 **Ignore traceparent**，即可查看带追踪头的实录里新增的那次重叠。[四份实录和上游修复](examples/refine-7132/README.md) · [从两个框架版本重新录制](examples/refine-7132/README.md#record-fresh-captures-with-refine)
 
-![修复前后的商城抓包对比。推荐接口从三次调用减为一次，购物车和配置接口的统计保持一致。](docs/comparison.png)
+![Refine 实录对比：同一次列表加载，4.58.0 发送一条请求，5.0.6 发送两条相互重叠的请求。](docs/comparison.png)
+
+<details>
+<summary>看九秒钟的实际操作</summary>
+
+![选择 Refine 实录、阅读严格匹配提示，再忽略追踪头复核新增的重叠请求。](docs/refine-replay.gif)
+
+</details>
 
 ## 半分钟看一次修复前后对比
 
@@ -34,7 +41,9 @@
 
 ## 命令行和 CI
 
-仓库根目录带有可复用的 [GitHub Action](action.yml)。将它放在产生两份抓包的测试步骤之后，即可把隐藏网址的 Markdown 报告写入 GitHub 任务摘要。下面的写法适用于已检出 EchoHAR 的工作目录。在其他仓库引用已发布版本时，将 `./` 换成该仓库的 `所有者/仓库名@版本或提交`。
+仓库根目录带有可复用的 [GitHub Action](action.yml)。先用相同站点来源和测试数据，分别在基线与待审版本运行同一个浏览器测试，核对两次页面结果。使用 Playwright 时，给两次浏览器上下文设置不同的 `recordHar.path`，关闭上下文后文件才会写完。[可运行的录制示例](qa/browser/run.mjs)
+
+以下写法适用于已检出 EchoHAR 的工作目录。如果在应用仓库的 `.ci/echohar` 内放了一份工具，可写成 `uses: ./.ci/echohar`。工具公开发布后，也可直接引用其仓库与具体提交。
 
 ```yaml
 - name: Check repeated network calls
@@ -81,7 +90,9 @@ node bin/echohar.mjs capture.har --format json
 
 比较时会保留查询参数的顺序和值，忽略 URL 的片段。分析范围为 HTTP(S) 的 GET 和 HEAD。带请求体以及缺乏可用标识或开始时间的记录会跳过。默认优先展示已知重复传输量最大的组。
 
-跨抓包对比时，先在每份记录内部确认重复，再按方法、来源和路径展示。每条路径下还会核对完整 URL、已记录的凭据、语言、Range 和响应 `Vary` 指定的请求字段；两次录制间轮换了凭据或签名 URL，都可能使覆盖情况不同。若某项资源只在其中一次获得 HTTP 2xx 或 304，也会标为 **Coverage changed**。同一路径下，一项资源的重复增加、另一项减少，即使合计相等也会标出混合变化。缺失耗时可能无法判定重叠；只有重复请求的大小都已知时才计算字节差值。私有匹配值会从默认报告中省略。页面功能仍要单独验证。
+跨抓包对比时，先在每份记录内部确认重复，再按方法、来源和路径展示。每条路径下还会核对完整 URL、已记录的 Cookie、请求头与响应 `Vary`。跨抓包匹配资源时会排除未受 `Vary` 保护的 `traceparent`。轮换自定义 API 密钥、改变签名 URL 或更换浏览器，都可能使覆盖不同。若某项资源只在其中一次获得 HTTP 2xx 或 304，也会标为覆盖变化。不同资源的增减相互抵消时仍会显示混合变化；若共同资源已有明确增加，同一路径下其他资源的覆盖变化也不会掩盖它。
+
+缺失耗时可能导致重叠次数只能给出范围；如果上界仍足以排除增加，会标为 **No increase**。只有重复请求的大小都已知时才计算字节差值。两份记录只有相同路径、完全没有可比资源时，检查返回证据不足。私有匹配值会从默认报告中省略。页面功能仍要单独验证。
 
 如果 HAR 包含 Chrome 的请求发起信息，详情会显示源码文件和行号。轮询、重试和缓存重新验证都可能产生合理的重复，可以结合发起位置判断原因。如果相邻请求仅因 `traceparent` 不同而分开，严格模式会提示复查。勾选 **Ignore traceparent** 或使用 CLI 的 `--ignore-traceparent` 可以合并比较，遇到 `Vary: traceparent` 或 `Vary: *` 时仍保留差异。认证信息、Cookie 和其他请求头仍参与匹配。
 

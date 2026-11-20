@@ -360,10 +360,10 @@ import { compareResults, formatComparisonMarkdown } from '../src/compare.mjs';
   }
 
   const stateLabels = {
-    reduced: 'Reduced', increased: 'Increased', mixed: 'Mixed', unchanged: 'Unchanged',
+    reduced: 'Reduced', increased: 'Increased', mixed: 'Mixed', unchanged: 'Unchanged', 'no-increase': 'No increase',
     'baseline-only': 'Before only', 'candidate-only': 'After only', 'coverage-changed': 'Coverage changed', 'timing-unknown': 'Timing unknown',
   };
-  const stateCountKeys = { 'baseline-only': 'baselineOnly', 'candidate-only': 'candidateOnly', 'coverage-changed': 'coverageChanged', 'timing-unknown': 'timingUnknown' };
+  const stateCountKeys = { 'baseline-only': 'baselineOnly', 'candidate-only': 'candidateOnly', 'coverage-changed': 'coverageChanged', 'timing-unknown': 'timingUnknown', 'no-increase': 'noIncrease' };
   const routeColumns = [
     ['Eligible calls', stats => number.format(stats.requests)],
     ['Repeats', stats => number.format(stats.repeatCount)],
@@ -376,14 +376,18 @@ import { compareResults, formatComparisonMarkdown } from '../src/compare.mjs';
     get('more-routes').hidden = !comparison || visibleRoutes >= comparison.rows.length;
     const coverage = comparison?.coverage;
     const unmatched = coverage && (coverage.sharedRoutes === 0 || coverage.sharedRoutes < Math.max(coverage.beforeRoutes, coverage.afterRoutes));
+    const partial = comparison?.rows.some(row => row.partialCoverage);
     const changed = comparison?.counts.coverageChanged;
+    const noSharedResource = coverage?.sharedResources === 0;
     const timing = comparison?.counts.timingUnknown || comparison?.before.unknownOverlapCount || comparison?.after.unknownOverlapCount;
     const unusable = comparison?.before.unusableEntries || comparison?.after.unusableEntries;
     const mixed = comparison?.counts.mixed;
     const note = get('coverage-note');
-    note.hidden = !unmatched && !changed && !timing && !mixed && !unusable;
+    note.hidden = !unmatched && !changed && !timing && !mixed && !unusable && !partial && !noSharedResource;
     note.textContent = [
         coverage?.sharedRoutes === 0 && 'Inconclusive comparison. The two captures share no eligible routes. Record the same interaction in both runs.',
+        noSharedResource && coverage.sharedRoutes > 0 && 'Inconclusive comparison. Shared paths contain no comparable resource variants.',
+        partial && 'A shared resource variant regressed. Other variants changed coverage, so whole-route deltas are unavailable.',
         changed && 'Coverage changed on a shared route. The requested resources or their successful responses differ between recordings. Read the counts for each capture separately.',
         unmatched && coverage.sharedRoutes > 0 && 'Some routes were observed in only one capture.',
         timing && 'Missing durations leave some overlaps uncertain. Ranges show confirmed through possible counts.',
@@ -391,7 +395,7 @@ import { compareResults, formatComparisonMarkdown } from '../src/compare.mjs';
         unusable && 'Incomplete input: some potentially eligible entries could not be read. Before: ' +
           number.format(comparison.before.unusableEntries || 0) + '. After: ' + number.format(comparison.after.unusableEntries || 0) + '.',
       ].filter(Boolean).join(' ');
-    get('pair-coverage').textContent = coverage ? quantity(coverage.sharedRoutes, 'shared route') + ' · ' + coverage.beforeRoutes + ' before · ' + coverage.afterRoutes + ' after' : '';
+    get('pair-coverage').textContent = coverage ? quantity(coverage.sharedRoutes, 'shared route') + ' · ' + quantity(coverage.sharedResources, 'comparable resource variant') + ' · ' + coverage.beforeRoutes + ' before · ' + coverage.afterRoutes + ' after' : '';
     get('changes-summary').textContent = comparison ? Object.entries(stateLabels).flatMap(([state, label]) => {
       const count = comparison.counts[stateCountKeys[state] || state];
       return count ? [count + ' ' + label.toLowerCase()] : [];
@@ -428,7 +432,7 @@ import { compareResults, formatComparisonMarkdown } from '../src/compare.mjs';
       routeName.append(make('span', 'method', route.method), make('span', '', path));
       endpoint.append(routeName, make('span', 'route-origin', route.id + ' · ' + origin));
       const state = make('td', 'route-state');
-      state.append(make('span', 'change-label ' + route.state, stateLabels[route.state]));
+      state.append(make('span', 'change-label ' + route.state, route.partialCoverage ? stateLabels[route.state] + ' on shared variant' : stateLabels[route.state]));
       tr.append(endpoint, state);
       for (const [label, format] of routeColumns) {
         const cell = make('td', 'route-value');
@@ -465,7 +469,7 @@ import { compareResults, formatComparisonMarkdown } from '../src/compare.mjs';
     metrics.replaceChildren();
     if (comparison) {
       const separate = comparison.counts.coverageChanged || comparison.counts.baselineOnly ||
-        comparison.counts.candidateOnly || !comparison.coverage.sharedRoutes;
+        comparison.counts.candidateOnly || !comparison.coverage.sharedResources || comparison.rows.some(row => row.partialCoverage);
       for (const [label, format] of routeColumns.slice(1)) {
         const block = make('div');
         const value = make('dd');
