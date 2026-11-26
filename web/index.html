@@ -35,7 +35,7 @@
           <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 8V6a2 2 0 0 1 2-2h5l2 3h6a2 2 0 0 1 2 2v1M3 9h17.5a1 1 0 0 1 1 1.2L19.7 18a2 2 0 0 1-2 1.5H5a2 2 0 0 1-2-2Z"/></svg>
           Open HAR
         </button>
-        <input id="file-input" type="file" accept=".har,.json,application/json" hidden>
+        <input id="file-input" type="file" accept=".har,.json,.zip,application/json,application/zip" hidden>
       </div>
     </section>
     <div id="message" role="status" aria-live="polite" hidden></div>
@@ -95,6 +95,7 @@
             <span id="pair-coverage" class="source-detail"></span>
             <button id="pair-demo" class="text-button" type="button" hidden>Load demo pair</button>
             <button id="replay-refine" class="text-button" type="button">Replay Refine #7132</button>
+            <button id="restore-pair" class="text-button" type="button" hidden>Restore my captures</button>
           </div>
           <div class="capture-settings">
             <label for="pair-window" class="window-label">Repeat window
@@ -115,7 +116,7 @@
               <span id="before-info" class="slot-detail"></span>
             </div>
             <button id="open-before" class="slot-open" type="button">Open before HAR</button>
-            <input id="before-input" type="file" accept=".har,.json,application/json" hidden>
+            <input id="before-input" type="file" accept=".har,.json,.zip,application/json,application/zip" hidden>
           </div>
           <div class="pair-slot" data-side="after">
             <div class="slot-info">
@@ -123,7 +124,7 @@
               <span id="after-info" class="slot-detail"></span>
             </div>
             <button id="open-after" class="slot-open" type="button">Open after HAR</button>
-            <input id="after-input" type="file" accept=".har,.json,application/json" hidden>
+            <input id="after-input" type="file" accept=".har,.json,.zip,application/json,application/zip" hidden>
           </div>
         </div>
         <dl class="metrics compare-metrics" id="pair-metrics" aria-label="Capture totals, before to after"></dl>
@@ -137,6 +138,20 @@
     </div>
     <footer class="page-foot"><span id="drop-hint">Drop a HAR anywhere to inspect it.</span><span>Shared reports omit URLs and filenames.</span></footer>
   </main>
+  <dialog id="route-dialog" aria-labelledby="route-dialog-title">
+    <div class="panel-heading"><h2 id="route-dialog-title">Repeat groups</h2><button type="button" class="slot-open" id="evidence-close">Close</button></div>
+    <div class="evidence-controls">
+      <label>Capture <select id="evidence-side"></select></label>
+      <div id="evidence-groups" class="pagination">
+        <button id="evidence-prev" class="more-button" type="button">Previous group</button>
+        <span id="evidence-position"></span>
+        <button id="evidence-next" class="more-button" type="button">Next group</button>
+      </div>
+      <p id="evidence-info" role="status"></p>
+      <p id="evidence-warning" class="detail-host" hidden>Only readable requests appear here. Omitted entries could change the result for this route. Record the action again to verify it.</p>
+    </div>
+    <div id="evidence-timeline"></div>
+  </dialog>
   <div id="drop-overlay" hidden><div>Drop a HAR to inspect</div></div>
   <script type="module" src="./app.mjs"></script>
 </body>

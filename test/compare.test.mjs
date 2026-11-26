@@ -136,5 +136,5 @@ test('rejects incompatible windows and missing coverage; keeps empty results val
   const result = compareResults(empty, empty);
   assert.deepEqual(result.coverage, { beforeRoutes: 0, afterRoutes: 0, sharedRoutes: 0, sharedResources: 0 });
   assert.deepEqual(result.rows, []);
-  assert.match(formatComparisonMarkdown(result), /Neither capture contains repeated requests/);
+  assert.match(formatComparisonMarkdown(result), /no eligible requests to compare/i);
 });

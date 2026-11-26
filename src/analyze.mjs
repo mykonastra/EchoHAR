@@ -13,18 +13,50 @@ export function compareResourceEvidence(before, after, method, endpoint) {
   let falls = false;
   let possibleRise = false;
   let imprecise = false;
+  let traceRepeats = false;
+  let traceOverlaps = false;
+  let traceMayHideIncrease = false;
+  let inputGap = false;
   for (const [resource, left] of initial) {
     const right = current.get(resource);
-    if (!right || !left.comparable || !right.comparable || left.success !== right.success) continue;
-    if (left.vary.size !== right.vary.size || [...left.vary].some(name => !right.vary.has(name))) continue;
+    if (!right || !left.comparable || !right.comparable || left.success !== right.success ||
+        left.vary.size !== right.vary.size || [...left.vary].some(name => !right.vary.has(name))) {
+      traceMayHideIncrease ||= Boolean(left.traceRepeats || right?.traceRepeats);
+      continue;
+    }
     sharedResources++;
-    rises ||= right.repeats > left.repeats || right.overlaps > left.overlaps + left.unknown;
-    falls ||= right.repeats < left.repeats || left.overlaps > right.overlaps + right.unknown;
-    possibleRise ||= right.overlaps + right.unknown > left.overlaps;
+    // One missing row can bridge two bursts or outlast many later requests.
+    // Without its details the total number of possible non-first calls is
+    // a safe upper bound for either metric, regardless of group structure.
+    const leftMaximum = left.missing ? left.calls + left.missing - 1 : null;
+    const rightMaximum = right.missing ? right.calls + right.missing - 1 : null;
+    // An unavailable response may have supplied Vary: traceparent. Counts that
+    // now use a stripped trace key cannot be attributed to that key with certainty.
+    const leftRepeatMin = left.uncertainTraceKey ? 0 : left.repeats;
+    const rightRepeatMin = right.uncertainTraceKey ? 0 : right.repeats;
+    const leftOverlapMin = left.uncertainTraceKey ? 0 : left.overlaps;
+    const rightOverlapMin = right.uncertainTraceKey ? 0 : right.overlaps;
+    const leftRepeatMax = leftMaximum ?? left.repeats + left.traceRepeats;
+    const rightRepeatMax = rightMaximum ?? right.repeats + right.traceRepeats;
+    const leftOverlapMax = leftMaximum ?? left.overlaps + left.unknown + left.traceOverlaps;
+    const rightOverlapMax = rightMaximum ?? right.overlaps + right.unknown + right.traceOverlaps;
+    rises ||= rightRepeatMin > leftRepeatMax || rightOverlapMin > leftOverlapMax;
+    falls ||= leftRepeatMin > rightRepeatMax || leftOverlapMin > rightOverlapMax;
+    possibleRise ||= rightRepeatMax > leftRepeatMin || rightOverlapMax > leftOverlapMin;
     imprecise ||= Boolean(left.unknown || right.unknown);
+    traceRepeats ||= Boolean(left.traceRepeats || right.traceRepeats);
+    traceOverlaps ||= Boolean(left.traceOverlaps || right.traceOverlaps);
+    inputGap ||= Boolean(left.missing || right.missing);
+    traceMayHideIncrease ||= Boolean(
+      (left.traceRepeats || right.traceRepeats) && rightRepeatMax > left.repeats ||
+      (left.traceOverlaps || right.traceOverlaps) && rightOverlapMax > left.overlaps
+    );
+  }
+  for (const [resource, right] of current) {
+    if (right.traceRepeats && !initial.has(resource)) traceMayHideIncrease = true;
   }
   return { sharedResources, complete: sharedResources === initial.size && sharedResources === current.size,
-    rises, falls, possibleRise, imprecise };
+    rises, falls, possibleRise, imprecise, traceRepeats, traceOverlaps, traceMayHideIncrease, inputGap };
 }
 
 export function sameResourceCoverage(before, after, method, endpoint) {
@@ -131,6 +163,30 @@ function varyFields(headers) {
   return [...vary].sort();
 }
 
+function gapScope(entry) {
+  const method = entry?.request?.method;
+  if (method !== 'GET' && method !== 'HEAD') return '*';
+  try {
+    const url = new URL(entry.request.url);
+    url.hash = '';
+    return method + ' ' + url.href;
+  } catch {
+    return method;
+  }
+}
+
+function addUnassignedGap(gaps, entry) {
+  const key = gapScope(entry);
+  if (!gaps.has(key)) gaps.set(key, { count: 0, vary: new Set(), wildcard: false, success: false });
+  const scope = gaps.get(key);
+  scope.count++;
+  const fields = varyFields(entry?.response?.headers);
+  if (fields === null) scope.wildcard = true;
+  else for (const name of fields) scope.vary.add(name);
+  const status = entry?.response?.status;
+  scope.success ||= Number.isInteger(status) && ((status >= 200 && status < 300) || status === 304);
+}
+
 function parseRequest(entry, index) {
   const request = entry?.request;
   // null is a deliberate scope exclusion; undefined means the row could not be audited.
@@ -160,9 +216,9 @@ function parseRequest(entry, index) {
   }
   const cookies = pairsForIdentity(request.cookies, false);
   if (cookies === null || (entry.pageref !== undefined && typeof entry.pageref !== 'string')) return undefined;
-  if (typeof entry.startedDateTime !== 'string') return undefined;
-  const start = timestampNs(entry.startedDateTime);
-  if (start === null) return undefined;
+  // Even when its time is unusable, a signed request and its response can
+  // still establish Vary protection or the availability of that resource.
+  const start = typeof entry.startedDateTime === 'string' ? timestampNs(entry.startedDateTime) : null;
 
   const response = entry.response;
   const status = response?.status;
@@ -184,7 +240,7 @@ function parseRequest(entry, index) {
     identity, traceIdentity, hasTrace, protectedVary, resourceKey,
     strictResourceKey: hasTrace ? JSON.stringify([request.method, url.href, cookies, headers]) : resourceKey,
     vary,
-    method: request.method,
+    method: request.method, url: url.href,
     endpoint: url.origin + url.pathname,
     initiator: initiatorLocation(entry._initiator),
     index,
@@ -198,8 +254,51 @@ function parseRequest(entry, index) {
   };
 }
 
-// A strict capture is ambiguous when a trace header is the sole difference
-// between otherwise matching calls inside the user's selected time window.
+function forEachCluster(records, windowNs, visit) {
+  records.sort(compareTime);
+  let begin = 0;
+  for (let end = 1; end <= records.length; end++) {
+    if (end < records.length && records[end].start - records[end - 1].start <= windowNs) continue;
+    if (end - begin >= 2) visit(begin, end);
+    begin = end;
+  }
+}
+
+// Rows with the same recorded start have no known chronological ordering.
+// Count what every ordering guarantees, and what at least one ordering permits.
+function measureTiming(records, begin, end, visit) {
+  let latestKnownEnd = records[begin].start;
+  let earlierDurationMissing = false;
+  let overlaps = 0, possible = 0;
+  for (let at = begin; at < end;) {
+    const start = records[at].start;
+    const active = start < latestKnownEnd;
+    const maybeActive = earlierDurationMissing;
+    let next = at;
+    let positive = 0, missing = 0;
+    while (next < end && records[next].start === start) {
+      const duration = records[next++].durationMs;
+      if (duration === null) missing++;
+      else if (duration > 0) {
+        positive++;
+        const finish = start + durationNs(duration);
+        if (finish > latestKnownEnd) latestKnownEnd = finish;
+      }
+    }
+    const count = next - at;
+    overlaps += active ? count : Math.max(0, positive - 1);
+    if (active || maybeActive) possible += count;
+    else if (positive || missing) possible += count - 1;
+    visit?.(at, next, active, maybeActive, positive + missing);
+    earlierDurationMissing ||= missing > 0;
+    at = next;
+  }
+  return { overlaps, possible };
+}
+
+// Compare each strict cluster with its most permissive trace-only grouping.
+// Keep both bounds on the specific resource, so a trace change on another
+// resource cannot discredit an independently observed regression.
 function traceAmbiguity(byIdentity, traceCandidates, windowNs) {
   if (!traceCandidates.size) return {};
   const candidates = new Map();
@@ -211,32 +310,24 @@ function traceAmbiguity(byIdentity, traceCandidates, windowNs) {
     }
   }
   let traceSplit = false;
+  let traceOverlapSplit = false;
   for (const records of candidates.values()) {
-    records.sort(compareTime);
-    let previous = null;
-    let latestEnd = records[0].start;
-    let unknownPriorEnd = false;
-    for (const row of records) {
-      if (!previous || row.start - previous.start > windowNs) {
-        latestEnd = row.start;
-        unknownPriorEnd = false;
-      } else if (previous.identity !== row.identity) {
-        traceSplit = true;
+    forEachCluster(records, windowNs, (begin, end) => {
+      let strictRepeats = 0, strictPossible = 0;
+      for (let i = begin; i < end; i++) {
+        strictRepeats += records[i].clusterRepeats ?? 0;
+        strictPossible += records[i].clusterPossible ?? 0;
       }
-      // Only an overlap that strict grouping could not already see matters to an
-      // overlap-only budget. Known disjoint spans can still differ in repeat count.
-      if (!row.possibleStrictOverlap && (row.start < latestEnd || unknownPriorEnd)) {
-        return { traceSplit: true, traceOverlapSplit: true };
-      }
-      if (row.durationMs === null) unknownPriorEnd = true;
-      else {
-        const end = row.start + durationNs(row.durationMs);
-        if (end > latestEnd) latestEnd = end;
-      }
-      previous = row;
-    }
+      const extraRepeats = end - begin - 1 - strictRepeats;
+      if (!extraRepeats) return;
+      const extraOverlaps = measureTiming(records, begin, end).possible - strictPossible;
+      records[begin].resourceStats.traceRepeats += extraRepeats;
+      records[begin].resourceStats.traceOverlaps += extraOverlaps;
+      traceSplit = true;
+      traceOverlapSplit ||= extraOverlaps > 0;
+    });
   }
-  return traceSplit ? { traceSplit: true } : {};
+  return { ...(traceSplit ? { traceSplit: true } : {}), ...(traceOverlapSplit ? { traceOverlapSplit: true } : {}) };
 }
 
 function summarizeCluster(records, begin, end) {
@@ -247,38 +338,43 @@ function summarizeCluster(records, begin, end) {
     overlapCount: 0, repeatBytes: 0, unknownByteCount: 0, cacheCount: 0,
     spanMs: Number(records[end - 1].start - first.start) / 1e6, requests: [],
   };
-  let latestKnownEnd = first.start;
-  let earlierDurationMissing = false;
-  let unknownOverlaps = 0;
-  for (let i = begin; i < end; i++) {
-    const { start, durationMs, status, bytes, cache } = records[i];
-    const offsetMs = Number(start - first.start) / 1e6;
-    const overlaps = start < latestKnownEnd;
-    const unknownOverlap = !overlaps && earlierDurationMissing;
-    records[i].possibleStrictOverlap = overlaps || unknownOverlap;
-    if (overlaps) group.overlapCount++;
-    if (unknownOverlap) unknownOverlaps++;
-    if (durationMs === null) earlierDurationMissing = true;
-    else {
-      const endTime = start + durationNs(durationMs);
-      if (endTime > latestKnownEnd) latestKnownEnd = endTime;
-    }
-    if (i > begin) {
+  const timing = measureTiming(records, begin, end, (at, next, active, maybeActive, possibleActiveStarts) => {
+    const tied = next - at > 1;
+    if (tied) group.tiedStarts = true;
+    let largestFirst = null;
+    for (let i = at; i < next; i++) {
+      const { start, durationMs, status, bytes, cache, initiator } = records[i];
+      if (at === begin) {
+        if (bytes !== first.bytes) group.ambiguousTransfer = true;
+        if (bytes !== null && (largestFirst === null || bytes > largestFirst)) largestFirst = bytes;
+      }
       if (bytes === null) group.unknownByteCount++;
       else group.repeatBytes += bytes;
-      const stats = records[i].resourceStats;
-      stats.repeats++;
-      if (overlaps) stats.overlaps++;
-      if (unknownOverlap) stats.unknown++;
+      if (cache) group.cacheCount++;
+      const request = { offsetMs: Number(start - first.start) / 1e6, durationMs, status, bytes, cache };
+      if (tied) request.tiedStart = true;
+      if (active) request.overlap = true;
+      else if (maybeActive || possibleActiveStarts > Number(durationMs === null || durationMs > 0)) {
+        request.overlapUnknown = true;
+      }
+      if (initiator) request.initiator = initiator;
+      group.requests.push(request);
     }
-    if (cache) group.cacheCount++;
-    const request = { offsetMs, durationMs, status, bytes, cache };
-    if (overlaps) request.overlap = true;
-    if (unknownOverlap) request.overlapUnknown = true;
-    if (records[i].initiator) request.initiator = records[i].initiator;
-    group.requests.push(request);
-  }
-  if (unknownOverlaps) group.unknownOverlapCount = unknownOverlaps;
+    // Any earliest request could be the original. Excluding the largest known
+    // transfer yields a lower bound valid for every order of that first batch.
+    if (at === begin) {
+      if (largestFirst === null) group.unknownByteCount--;
+      else group.repeatBytes -= largestFirst;
+    }
+  });
+  group.overlapCount = timing.overlaps;
+  const unknown = timing.possible - timing.overlaps;
+  if (unknown) group.unknownOverlapCount = unknown;
+  first.resourceStats.repeats += group.repeatCount;
+  first.resourceStats.overlaps += group.overlapCount;
+  first.resourceStats.unknown += unknown;
+  first.clusterRepeats = group.repeatCount;
+  first.clusterPossible = timing.possible;
   return { group, start: first.start, index: first.index };
 }
 
@@ -294,37 +390,67 @@ export function analyzeHar(har, { windowMs = 5000, ignoreTraceparent = false } =
   const resources = new Map();
   const traceCandidates = new Set();
   const protectedCohorts = new Set();
-  const eligible = [];
+  const gaps = new Map();
+  const noGaps = [];
+  const identified = [];
+  let eligibleRequests = 0;
   let unusableEntries = 0;
   for (let i = 0; i < entries.length; i++) {
     const row = parseRequest(entries[i], i);
-    if (row === undefined) unusableEntries++;
+    if (row === undefined) {
+      unusableEntries++;
+      addUnassignedGap(gaps, entries[i]);
+    }
     if (!row) continue;
+    if (row.start === null) unusableEntries++;
+    else eligibleRequests++;
     if (row.protectedVary) protectedCohorts.add(row.resourceKey);
-    eligible.push(row);
+    identified.push(row);
   }
-  for (const row of eligible) {
+  for (const row of identified) {
     // A Vary on either response protects the entire otherwise matching cohort.
     // This keeps identical requests together even when their response metadata differs.
-    const protectedTrace = protectedCohorts.has(row.resourceKey);
+    const possibleGaps = gaps.size
+      ? [gaps.get('*'), gaps.get(row.method), gaps.get(row.method + ' ' + row.url)].filter(Boolean) : noGaps;
+    const protectedTrace = protectedCohorts.has(row.resourceKey) ||
+      possibleGaps.some(g => g.wildcard || g.vary.has('traceparent'));
     const identity = ignoreTraceparent && !protectedTrace ? row.traceIdentity : row.identity;
-    if (!byIdentity.has(identity)) byIdentity.set(identity, []);
-    byIdentity.get(identity).push(row);
-    if (!ignoreTraceparent && row.hasTrace && !protectedTrace) traceCandidates.add(row.traceIdentity);
+    if (row.start !== null) {
+      if (!byIdentity.has(identity)) byIdentity.set(identity, []);
+      byIdentity.get(identity).push(row);
+      if (!ignoreTraceparent && row.hasTrace && !protectedTrace) traceCandidates.add(row.traceIdentity);
+    }
     const key = row.method + ' ' + row.endpoint;
     if (!resources.has(key)) resources.set(key, new Map());
     const urls = resources.get(key);
     const successful = (row.status >= 200 && row.status < 300) || row.status === 304;
     const resourceKey = protectedTrace ? row.strictResourceKey : row.resourceKey;
     if (!urls.has(resourceKey)) {
-      urls.set(resourceKey, { comparable: true, vary: new Set(), success: false, repeats: 0, overlaps: 0, unknown: 0 });
+      const missing = possibleGaps.reduce((total, gap) => total + gap.count, 0);
+      urls.set(resourceKey, { comparable: true, vary: new Set(), success: false, repeats: 0, overlaps: 0,
+        unknown: 0, traceRepeats: 0, traceOverlaps: 0, calls: 0, missing, possibleGaps });
     }
     row.resourceStats = urls.get(resourceKey);
+    if (row.start === null) row.resourceStats.missing++;
+    else row.resourceStats.calls++;
+    if (possibleGaps.length && row.hasTrace && !protectedTrace) row.resourceStats.uncertainTraceKey = true;
     if (row.vary === null) row.resourceStats.comparable = false;
     else for (const name of row.vary) row.resourceStats.vary.add(name);
     row.resourceStats.success ||= successful;
   }
-  const eligibleRequests = eligible.length;
+  if (unusableEntries) {
+    for (const variants of resources.values()) {
+      for (const [key, resource] of variants) {
+        // An untimed-only signature supplies policy but never counts as a
+        // comparable observation of a request inside the selected window.
+        if (!resource.calls) { variants.delete(key); continue; }
+        for (const gap of resource.possibleGaps) {
+          if (gap.wildcard || (gap.success && !resource.success) ||
+              [...gap.vary].some(name => !resource.vary.has(name))) resource.comparable = false;
+        }
+      }
+    }
+  }
 
   const clusters = [];
   // Keep singleton routes visible when comparing captures. A missing route and a
@@ -337,21 +463,25 @@ export function analyzeHar(har, { windowMs = 5000, ignoreTraceparent = false } =
     if (route) route.count += records.length;
     else routeCoverage.set(key, { method, endpoint, count: records.length });
     if (records.length < 2) continue;
-    records.sort(compareTime);
-    let begin = 0;
-    for (let end = 1; end <= records.length; end++) {
-      if (end < records.length && records[end].start - records[end - 1].start <= windowNs) continue;
-      if (end - begin >= 2) clusters.push(summarizeCluster(records, begin, end));
-      begin = end;
-    }
+    forEachCluster(records, windowNs, (begin, end) => {
+      clusters.push(summarizeCluster(records, begin, end));
+    });
   }
   clusters.sort((a, b) => b.group.repeatBytes - a.group.repeatBytes ||
     b.group.repeatCount - a.group.repeatCount || compareTime(a, b));
+  const trace = traceAmbiguity(byIdentity, traceCandidates, windowNs);
+  if (trace.traceSplit) {
+    for (const [key, variants] of resources) {
+      for (const resource of variants.values()) {
+        if (resource.traceRepeats) { routeCoverage.get(key).traceSplit = true; break; }
+      }
+    }
+  }
   const result = {
     windowMs, totalEntries: entries.length, eligibleRequests, skippedEntries: entries.length - eligibleRequests,
     ...(ignoreTraceparent ? { ignoreTraceparent: true } : {}),
     ...(unusableEntries ? { unusableEntries } : {}),
-    ...traceAmbiguity(byIdentity, traceCandidates, windowNs),
+    ...trace,
     routes: [...routeCoverage.values()], groups: [],
     repeatCount: 0, overlapCount: 0, repeatBytes: 0, unknownByteCount: 0,
   };
@@ -364,6 +494,8 @@ export function analyzeHar(har, { windowMs = 5000, ignoreTraceparent = false } =
     if (group.unknownOverlapCount) result.unknownOverlapCount = (result.unknownOverlapCount ?? 0) + group.unknownOverlapCount;
     result.repeatBytes += group.repeatBytes;
     result.unknownByteCount += group.unknownByteCount;
+    if (group.ambiguousTransfer) result.ambiguousTransfer = true;
+    if (group.tiedStarts) result.tiedStarts = true;
   }
   return result;
 }

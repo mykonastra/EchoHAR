@@ -1,6 +1,7 @@
 #!/usr/bin/env node
-import { readFile } from 'node:fs/promises';
+import { open, readFile, realpath } from 'node:fs/promises';
 import { analyzeHar } from '../src/analyze.mjs';
+import { parseCaptureBytes } from '../src/capture.mjs';
 import { demoHar, fixedDemoHar } from '../src/demo.mjs';
 import { formatMarkdown, publicReport } from '../src/report.mjs';
 import { compareResults, formatComparisonMarkdown, publicComparison } from '../src/compare.mjs';
@@ -12,6 +13,10 @@ process.stdout.on('error', error => {
     process.exitCode = 2;
   }
 });
+process.stderr.on('error', error => {
+  // A log reader can disconnect independently of the report consumer.
+  if (error.code !== 'EPIPE') process.exitCode = 2;
+});
 
 const help = `EchoHAR — find repeated requests in a browser capture
 
@@ -21,6 +26,8 @@ const help = `EchoHAR — find repeated requests in a browser capture
   echohar --compare <before.har> <after.har> [options]
   echohar --compare --demo [options]
 
+  Files and standard input accept UTF-8 HAR JSON or a Playwright ZIP containing one HAR.
+
   --window-ms N         Maximum gap between starts in a group (default 5000)
   --format markdown|json
                         Output format (default markdown)
@@ -29,10 +36,12 @@ const help = `EchoHAR — find repeated requests in a browser capture
   --fail-on-overlap     Exit 1 for a confirmed overlap. Exit 3 for no eligible calls,
                         unusable entries, or tracing/timing that could hide an overlap
   --fail-on-regression  With --compare, exit 1 if comparable repeats or overlaps rise.
-                        Exit 3 if no route is shared, a repeat-bearing route lacks
-                        comparable coverage or timing, entries are unusable, or traceparent
-                        may hide repeats
+                        Requires two distinct files when both captures are named.
+                        Exit 3 if no resource is shared, a repeat-bearing route lacks
+                        comparable coverage or timing, entries are unusable, or tracing
+                        makes the change uncertain
   -h, --help            Print usage
+  -V, --version         Print the installed EchoHAR version
 
 Exit codes: 0 success, 1 gate triggered, 2 usage or input error, 3 inconclusive gate.
 `;
@@ -47,6 +56,7 @@ function parseArgs(args) {
     if (positional) sources.push({ path: arg });
     else if (arg === '--') positional = true;
     else if (arg === '-h' || arg === '--help') opts.help = true;
+    else if (arg === '-V' || arg === '--version') opts.version = true;
     else if (arg === '--demo') sources.push({ demo: true });
     else if (arg === '--include-endpoints') opts.includeEndpoints = true;
     else if (arg === '--ignore-traceparent') opts.ignoreTraceparent = true;
@@ -65,7 +75,7 @@ function parseArgs(args) {
     } else if (arg === '-' || !arg.startsWith('-')) sources.push({ path: arg });
     else throw Error('Unknown option. Run echohar --help for usage.');
   }
-  if (opts.help) return opts;
+  if (opts.help || opts.version) return opts;
   if (!opts.compare) {
     if (opts.failOnRegression) throw Error('--fail-on-regression requires --compare.');
     if (sources.length !== 1) throw Error('Choose one HAR file, standard input (-), or --demo.');
@@ -78,7 +88,23 @@ function parseArgs(args) {
   return { ...opts, sources };
 }
 
-async function loadHar(source) {
+async function readCaptureFile(path, gateFiles) {
+  const file = await open(path, 'r');
+  try {
+    if (gateFiles) {
+      // Identify the same open file we read. This also catches hard links and aliases.
+      const { dev, ino } = await file.stat({ bigint: true });
+      const id = ino === 0n ? await realpath(path) : `${dev}:${ino}`;
+      if (gateFiles.has(id)) return null;
+      gateFiles.add(id);
+    }
+    return await file.readFile();
+  } finally {
+    await file.close();
+  }
+}
+
+async function loadHar(source, gateFiles) {
   if (source.demo) return source.demo === 'after' ? fixedDemoHar : demoHar;
   let bytes;
   if (source.path === '-') {
@@ -87,16 +113,13 @@ async function loadHar(source) {
     bytes = Buffer.concat(chunks);
   } else {
     try {
-      bytes = await readFile(source.path);
+      bytes = await readCaptureFile(source.path, gateFiles);
     } catch {
       throw Error('Could not read the capture. Check the file path and permissions.');
     }
+    if (bytes === null) throw Error('The regression check needs two distinct capture files. Both inputs refer to the same file.');
   }
-  try {
-    return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
-  } catch {
-    throw Error('Invalid UTF-8 JSON. Export a HAR file from the browser Network panel.');
-  }
+  return parseCaptureBytes(bytes);
 }
 
 async function compareCaptures(opts) {
@@ -104,9 +127,10 @@ async function compareCaptures(opts) {
   // waiting on an open stdin pipe after it has already reported an error.
   const order = opts.sources[0].path === '-' ? [1, 0] : [0, 1];
   const results = [];
+  const gateFiles = opts.failOnRegression && opts.sources.every(s => s.path && s.path !== '-') ? new Set() : null;
   for (const index of order) {
     try {
-      results[index] = analyzeHar(await loadHar(opts.sources[index]), opts);
+      results[index] = analyzeHar(await loadHar(opts.sources[index], gateFiles), opts);
     } catch (error) {
       throw Error((index ? 'After' : 'Before') + ' capture: ' + error.message);
     }
@@ -124,10 +148,10 @@ async function compareCaptures(opts) {
     process.exitCode = 1;
   } else if (before.unusableEntries || after.unusableEntries) {
     unusableInconclusive();
-  } else if (before.traceSplit || after.traceSplit) {
+  } else if (comparison.traceMayHideIncrease) {
     traceInconclusive();
   } else if (counts.timingUnknown) {
-    process.stderr.write('echohar: incomplete timing prevents an overlap comparison.\n');
+    process.stderr.write('echohar: missing duration or unresolved start order prevents an overlap comparison.\n');
     process.exitCode = 3;
   } else if (!coverage.sharedResources || counts.baselineOnly || counts.candidateOnly || counts.coverageChanged) {
     process.stderr.write('echohar: inconclusive coverage. Record the same action on both sides.\n');
@@ -148,6 +172,10 @@ function unusableInconclusive() {
 try {
   const opts = parseArgs(process.argv.slice(2));
   if (opts.help) process.stdout.write(help);
+  else if (opts.version) {
+    const manifest = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
+    process.stdout.write(manifest.version + '\n');
+  }
   else if (opts.compare) await compareCaptures(opts);
   else {
     const result = analyzeHar(await loadHar(opts.sources[0]), opts);
@@ -162,7 +190,7 @@ try {
       else if (!result.eligibleRequests || result.unknownOverlapCount) {
         process.stderr.write(!result.eligibleRequests
           ? 'echohar: no eligible requests were available for the overlap check.\n'
-          : 'echohar: incomplete timing prevents an overlap decision.\n');
+          : 'echohar: missing duration or unresolved start order prevents an overlap decision.\n');
         process.exitCode = 3;
       }
     }

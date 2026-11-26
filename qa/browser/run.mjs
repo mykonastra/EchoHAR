@@ -3,7 +3,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdtemp, readFile, rm, rmdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright-core';
@@ -14,7 +14,8 @@ const cli = fileURLToPath(new URL('../../bin/echohar.mjs', import.meta.url));
 const endpoint = '/api/products/field-notes';
 
 async function capture(browser, origin, mode, path) {
-  const context = await browser.newContext({ recordHar: { path, content: 'omit' } });
+  const content = path.endsWith('.zip') ? 'attach' : 'omit';
+  const context = await browser.newContext({ recordHar: { path, content } });
   try {
     const page = await context.newPage();
     const errors = [];
@@ -48,7 +49,7 @@ async function inspectPair(browser, before, after) {
     page.on('pageerror', error => errors.push(error.message));
     await page.goto(new URL('../../index.html#compare', import.meta.url).href);
     await page.locator('#before-input').setInputFiles(before);
-    await page.waitForFunction(() => document.querySelector('#before-name').textContent === 'before.har');
+    await page.waitForFunction(name => document.querySelector('#before-name').textContent === name, basename(before));
     assert.ok(await page.getByRole('button', { name: 'Copy comparison' }).isDisabled());
     await page.locator('#after-input').setInputFiles(after);
     const reduced = page.locator('tr[data-state="reduced"]');
@@ -89,6 +90,8 @@ async function inspectRefineCapture(browser) {
 const directory = await mkdtemp(join(tmpdir(), 'echohar-browser-'));
 const before = join(directory, 'before.har');
 const after = join(directory, 'after.har');
+const beforeZip = before + '.zip';
+const afterZip = after + '.zip';
 let browser;
 let receipts = 0;
 const server = spawn(process.execPath, [fixture, '0'], {
@@ -130,6 +133,15 @@ try {
   const reverse = JSON.parse(compare(after, before, 'json', 1));
   assert.equal(reverse.rows[0].state, 'increased');
   await inspectPair(browser, before, after);
+  const oldCount = receipts;
+  assert.equal(await capture(browser, origin, 'before', beforeZip), firstProduct);
+  assert.equal(receipts - oldCount, 3);
+  assert.equal(await capture(browser, origin, 'after', afterZip), firstProduct);
+  assert.equal(receipts - oldCount, 4);
+  const archived = JSON.parse(compare(beforeZip, afterZip, 'json', 0));
+  assert.equal(archived.rows.find(row => row.state === 'reduced').overlapDelta, -2);
+  compare(afterZip, beforeZip, 'markdown', 1);
+  await inspectPair(browser, beforeZip, afterZip);
   await inspectRefineCapture(browser);
   await checkBrowserUi(browser);
   console.log('Browser check passed. Same product, 3 → 1 GETs, 2 → 0 overlaps in the offline UI. Forward gate 0, reverse gate 1.');
@@ -140,7 +152,7 @@ try {
     lines.close();
     if (server.exitCode === null && server.signalCode === null) server.kill();
     await stopped;
-    for (const path of [before, after]) await rm(path, { force: true });
+    for (const path of [before, after, beforeZip, afterZip]) await rm(path, { force: true });
     await rmdir(directory);
   }
 }

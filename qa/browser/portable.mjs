@@ -52,6 +52,15 @@ try {
   }
   await page.locator('tr[data-state="reduced"]').waitFor();
   assert.equal(await page.locator('tr[data-state="unchanged"]').count(), 2);
+  const routeButton = page.locator('tr[data-state="reduced"] .route-name');
+  await routeButton.click();
+  const evidence = page.locator('#route-dialog');
+  assert.equal(await page.locator('#evidence-side').inputValue(), 'before');
+  assert.equal(await evidence.locator('.request-table tbody tr').count(), 3);
+  await page.locator('#evidence-side').selectOption('after');
+  assert.match(await evidence.innerText(), /1 eligible call.*0 repeat groups/);
+  await page.locator('#evidence-close').click();
+  assert.ok(await evidence.isHidden());
   await page.locator('#after-input').setInputFiles({
     name: 'malformed.har', mimeType: 'application/json', buffer: Buffer.from('{'),
   });

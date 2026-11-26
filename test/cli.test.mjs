@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtempSync, readFileSync, rmSync, rmdirSync, writeFileSync } from 'node:fs';
+import { linkSync, mkdtempSync, readFileSync, rmSync, rmdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -13,6 +13,16 @@ const sample = fileURLToPath(new URL('../examples/storefront.har', import.meta.u
 const afterSample = fileURLToPath(new URL('../examples/storefront.after.har', import.meta.url));
 const run = (args, input) => spawnSync(process.execPath, [cli, ...args], { input, encoding: 'utf8' });
 const emptyHar = '{"log":{"entries":[]}}';
+
+test('version flags identify the installed release without needing a capture', () => {
+  const { version } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+  for (const flag of ['-V', '--version']) {
+    const result = run([flag]);
+    assert.equal(result.status, 0);
+    assert.equal(result.stdout, version + '\n');
+    assert.equal(result.stderr, '');
+  }
+});
 
 test('recorded Refine 4.58.0 and 5.0.6 captures exercise strict and trace-aware gates', () => {
   for (const [kind, options, expected] of [
@@ -29,6 +39,16 @@ test('recorded Refine 4.58.0 and 5.0.6 captures exercise strict and trace-aware 
     else assert.equal(comparison.after.traceSplit, true);
     assert.doesNotMatch(r.stdout, /127\.0\.0\.1|\/api\/posts/);
   }
+});
+
+test('baseline trace ambiguity allows a candidate with a single observed call to pass', () => {
+  const files = ['v5','v4'].map(version => fileURLToPath(
+    new URL('../examples/refine-7132/' + version + '-traced.har', import.meta.url)));
+  const result = run(['--compare', ...files, '--fail-on-regression', '--format', 'json']);
+  assert.equal(result.status, 0, result.stderr);
+  const comparison = JSON.parse(result.stdout);
+  assert.equal(comparison.before.traceSplit, true);
+  assert.equal(comparison.after.eligibleRequests, 1);
 });
 
 test('the standalone sample matches the browser demo and the CLI reports its known totals', () => {
@@ -103,7 +123,7 @@ test('single capture gate requires an eligible observation and sufficient timing
   const data = JSON.parse(incomplete.stdout);
   assert.equal(data.unknownOverlapCount, 1);
   assert.equal(data.groups[0].requests[1].overlapUnknown, true);
-  assert.match(run(['-'], JSON.stringify(capture)).stdout, /indeterminate overlap/);
+  assert.match(run(['-'], JSON.stringify(capture)).stdout, /Additional possible overlaps: 1/);
   capture.log.entries.forEach(entry => { entry.request.method = 'POST'; });
   const ineligible = run(['-', '--fail-on-overlap'], JSON.stringify(capture));
   assert.equal(ineligible.status, 3);
@@ -164,6 +184,39 @@ test('a consumer closing the output pipe keeps the CLI gate exit code', async ()
     assert.equal(code, expected, stderr);
     assert.doesNotMatch(stderr, /EPIPE|Unhandled/);
   }
+});
+
+test('closing the diagnostic pipe preserves input and inconclusive exit codes', async () => {
+  for (const [args, expected] of [[[sample + '.missing'], 2], [['-', '--fail-on-overlap'], 3]]) {
+    const child = spawn(process.execPath, [cli, ...args], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+    const closed = once(child, 'close');
+    child.stdout.resume();
+    child.stderr.destroy();
+    child.stdin.end(emptyHar);
+    const [code] = await closed;
+    assert.equal(code, expected);
+  }
+});
+
+test('regression gate rejects a shared file or hard link and permits distinct identical files', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'echohar-file-identity-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const before = join(dir, 'private-base.har');
+  const alias = join(dir, 'private-alias.har');
+  const equal = join(dir, 'private-fresh.har');
+  const content = tracedCapture(1);
+  writeFileSync(before, content);
+  writeFileSync(equal, content);
+  linkSync(before, alias);
+  for (const duplicate of [before, alias]) {
+    const result = run(['--compare', before, duplicate, '--fail-on-regression']);
+    assert.equal(result.status, 2);
+    assert.equal(result.stdout, '');
+    assert.match(result.stderr, /two distinct capture files/i);
+    assert.doesNotMatch(result.stderr, /private-|\.har/);
+  }
+  assert.equal(run(['--compare', before, alias]).status, 0);
+  assert.equal(run(['--compare', before, equal, '--fail-on-regression']).status, 0);
 });
 
 test('supports option-like Unicode file names and UTF-8 BOM; rejects corrupt UTF-8', t => {

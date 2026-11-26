@@ -114,6 +114,7 @@ h2 { font-size: 19px; font-weight: 650; letter-spacing: -.035em; }
 .request-table th:last-child, .request-table td:last-child { padding-right: 0; }
 .request-table tbody tr:last-child td { border-bottom: 0; }
 .request-table .cached { margin-left: 4px; color: var(--muted); font: 11px/1 var(--mono); }
+.tied-mark { display: block; color: var(--muted); font: 11px/1.4 "Segoe UI", sans-serif; }
 .call-site, .source-heading { text-align: left; }
 .source-name { display: inline-flex; max-width: min(23ch, 26cqw); vertical-align: bottom; color: var(--plum); }
 .script-file { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
@@ -171,6 +172,14 @@ h2 { font-size: 19px; font-weight: 650; letter-spacing: -.035em; }
 .compare-table tbody th { font-weight: 600; }
 .route-name-cell { width: 30%; max-width: 0; }
 .route-name { display: flex; align-items: baseline; gap: 7px; font: 600 13px/1.4 var(--mono); overflow-wrap: anywhere; }
+.route-name { color: var(--plum); text-align: left; background: none; border: 0; padding: 3px 0; }
+.route-name > :last-child { text-decoration: underline; text-underline-offset: 3px; min-width: 0; }
+#route-dialog { inset: 0; margin: auto; padding: 0; width: min(48rem, calc(100% - 2rem)); max-height: calc(100% - 2rem); color: var(--ink); border: 1px solid var(--line); border-radius: 8px; }
+#route-dialog::backdrop { background: #201b35a6; }
+.evidence-controls { padding: 0 19px 12px; border-bottom: 1px solid var(--line); }
+.evidence-controls label { display: flex; align-items: center; gap: .6rem; font-size: 13px; }
+.evidence-controls select { min-width: 0; max-width: 100%; }
+#evidence-info { color: var(--muted); font-size: 13px; margin-top: 8px; }
 .route-origin { display: block; margin-top: 4px; color: var(--muted); font-weight: 400; font-size: 12px; overflow-wrap: anywhere; }
 .change-label { display: inline-block; white-space: nowrap; padding: 3px 7px; border-radius: 4px; background: #eeedf3; color: #514d62; font-size: 12px; font-weight: 600; }
 .change-label.reduced { background: #e0f3ec; color: #1a624a; }

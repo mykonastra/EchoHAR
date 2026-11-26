@@ -14,6 +14,6 @@ body:
     id: reproduce
     attributes:
       label: Smallest way to reproduce
-      description: Include the browser or Node version, the EchoHAR version, and the settings or CLI command. Use invented URLs and values for sample entries. The default copied report is suitable for sharing.
+      description: Include the browser or Node version, the EchoHAR version (browser tab title or echohar --version), and the settings or CLI command. Use invented URLs and values for sample entries. The default copied report is suitable for sharing.
     validations:
       required: true

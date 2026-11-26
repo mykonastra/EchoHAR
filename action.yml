@@ -2,10 +2,10 @@ name: EchoHAR repeat regression check
 description: Compare two browser captures and write a URL-free repeat report to the job summary.
 inputs:
   before:
-    description: Path to the baseline HAR in the workspace.
+    description: Workspace path to the baseline HAR JSON or Playwright HAR ZIP.
     required: true
   after:
-    description: Path to the candidate HAR in the workspace.
+    description: Workspace path to a separate candidate HAR JSON or Playwright HAR ZIP.
     required: true
   window_ms:
     description: Maximum gap between request starts, in milliseconds.
@@ -17,7 +17,7 @@ outputs:
   verdict:
     description: clear, regression, inconclusive, or error.
   exit_code:
-    description: Numeric status from the EchoHAR comparison gate.
+    description: Numeric status from the comparison or an action execution error.
 runs:
   using: node24
   main: bin/action.mjs

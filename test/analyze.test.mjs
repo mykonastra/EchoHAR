@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { analyzeHar } from '../src/analyze.mjs';
+import { formatMarkdown, publicReport } from '../src/report.mjs';
 
 const baseTime = Date.parse('2025-02-01T00:00:00Z');
 function hit(ms, { url = 'https://api.example.test/feed', method = 'GET', headers = [], cookies = [],
@@ -14,6 +15,17 @@ function analyze(entries, options) {
   return analyzeHar({ log: { entries } }, options);
 }
 const pair = (name, value) => ({ name, value });
+
+test('shareable reports retain tied-start bounds and distinguish missing evidence from a clean capture', () => {
+  const tied = analyze([hit(0, { time: 0, bytes: 30 }), hit(0, { time: 50, bytes: 80 })]);
+  const report = publicReport(tied);
+  assert.ok(report.tiedStarts && report.ambiguousTransfer);
+  assert.equal(report.groups[0].requests.filter(request => request.tiedStart).length, 2);
+  const text = formatMarkdown(tied);
+  assert.match(text, /at least 30 bytes/);
+  assert.match(text, /0–1/);
+  assert.match(formatMarkdown(analyze([hit(0, {method:'POST'})])), /insufficient evidence/);
+});
 
 test('totals report only repeats, known wire bytes and confirmed overlap', () => {
   const result = analyze([hit(0, { bytes: 9000, time: 100 }), hit(25, { time: 5, bytes: 0 }),
