@@ -62,7 +62,9 @@ test('query order and values participate in matching, credentials and page scope
     { url: 'https://alice:secret@api.example.test/feed?b=B&a=A' },
     { method: 'HEAD' }, {}, { extra: { pageref: 'tab-one' } }, { extra: { pageref: 'tab-two' } },
   ];
-  const result = analyze(options.flatMap(opt => [hit(0, opt), hit(1, opt)]));
+  // Every call has a known page so this fixture isolates distinct private identities.
+  const result = analyze(options.flatMap(opt => [0, 1].map(ms =>
+    hit(ms, { ...opt, extra: { pageref: 'main', ...opt.extra } }))));
   assert.equal(result.groups.length, 8);
   assert.equal(result.repeatCount, 8);
   assert.equal(new Set(result.groups.map(g => g.id)).size, 8);

@@ -2,6 +2,8 @@ node_modules/
 .DS_Store
 *.har
 *.har.zip
+!examples/local-ports/before.har.zip
+!examples/local-ports/after.har.zip
 !examples/storefront.har
 !examples/storefront.after.har
 !examples/refine-7132/v4-plain.har

@@ -165,6 +165,44 @@ test('an overlap-only gate accepts known sequential calls separated only by trac
   assert.equal(JSON.parse(result.stdout).traceSplit, true);
 });
 
+test('missing page references respect possible timing and independently confirmed increases', t => {
+  const partial = JSON.parse(tracedCapture(2));
+  const [first] = partial.log.entries;
+  first.pageref = 'private-pane-marker';
+  const bounded = structuredClone(partial);
+  bounded.log.entries[0].time = 5;
+  const confirmed = structuredClone(partial);
+  confirmed.log.entries.push({ ...first, startedDateTime: '2026-01-01T00:00:00.020Z' });
+  for (const [capture, code] of [[partial, 3], [bounded, 0], [confirmed, 1]]) {
+    const check = run(['-', '--fail-on-overlap', '--format', 'json'], JSON.stringify(capture));
+    assert.equal(check.status, code, check.stderr);
+    const report = JSON.parse(check.stdout);
+    assert.equal(report.unassignedPageEntries, 1);
+    assert.equal(Boolean(report.pageOverlapUncertain), code !== 0);
+    if (code === 3) assert.match(check.stderr, /missing page references/i);
+    assert.doesNotMatch(check.stdout + check.stderr, /private-pane-marker|private\.example|account/);
+  }
+
+  const shared = structuredClone(first);
+  shared.request.url = 'https://private.example/search';
+  partial.log.entries.push(shared);
+  const complete = structuredClone(partial);
+  complete.log.entries[1].pageref = 'another-pane-marker';
+  for (const [left, right] of [[partial, complete], [complete, partial]]) {
+    const before = temporaryBaseline(t, JSON.stringify(left));
+    const check = run(['--compare', before, '-', '--fail-on-regression', '--format', 'json'], JSON.stringify(right));
+    assert.equal(check.status, 3, check.stderr);
+    assert.match(check.stderr, /missing page references/i);
+    assert.equal(JSON.parse(check.stdout).coverage.sharedResources, 1);
+    assert.doesNotMatch(check.stdout + check.stderr, /pane-marker|private\.example|account|search/);
+  }
+  const before = temporaryBaseline(t, JSON.stringify(complete));
+  partial.log.entries.push({ ...shared, startedDateTime: '2026-01-01T00:00:00.020Z' });
+  const increase = run(['--compare', before, '-', '--fail-on-regression', '--format', 'json'], JSON.stringify(partial));
+  assert.equal(increase.status, 1, increase.stderr);
+  assert.equal(JSON.parse(increase.stdout).counts.increased, 1);
+});
+
 test('validates the file side of a comparison before waiting on an open stdin', async t => {
   for (const args of [['--compare', '-', sample + '.missing'], ['--compare', sample + '.missing', '-']]) {
     const child = spawn(process.execPath, [cli, ...args], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
@@ -303,6 +341,31 @@ function temporaryBaseline(t, content) {
   writeFileSync(path, content);
   return path;
 }
+
+test('pairing loopback ports is explicit, gated and private for both files and stdin', t => {
+  const recording = (n, origin) => tracedCapture(n).replaceAll('https://private.example', origin);
+  const before = temporaryBaseline(t, recording(1, 'http://localhost:32101'));
+  const candidate = recording(3, 'http://localhost:32102');
+  const args = ['--compare', before, '-', '--format', 'json', '--fail-on-regression'];
+  assert.equal(run(args, candidate).status, 3);
+  const paired = run([...args, '--pair-local-ports'], candidate);
+  assert.equal(paired.status, 1, paired.stderr);
+  const report = JSON.parse(paired.stdout);
+  assert.equal(report.pairedLocalPorts, true);
+  assert.equal(report.rows[0].overlapDelta, 2);
+  assert.doesNotMatch(paired.stdout + paired.stderr, /localhost|32101|32102|account|lang=/);
+  const reverse = run(['--compare','-',before,'--pair-local-ports','--fail-on-regression'], candidate);
+  assert.equal(reverse.status, 0, reverse.stderr);
+  for (const origin of ['http://localhost:32101', 'http://127.0.0.1:32102', 'https://private.example']) {
+    const invalid = run([...args,'--pair-local-ports'], recording(3,origin));
+    assert.equal(invalid.status, 2);
+    assert.match(invalid.stderr, /one loopback origin/);
+    assert.doesNotMatch(invalid.stderr, /localhost|32101|32102|private\.example/);
+  }
+  assert.equal(run(['--demo','--pair-local-ports']).status, 2);
+  assert.equal(run(['--compare','--demo','--pair-local-ports']).status, 2);
+  assert.equal(run(['-', '--pair-local-ports'],candidate).status, 2);
+});
 
 test('traceparent split is inconclusive until the operator selects trace-insensitive matching', t => {
   const traced = tracedCapture(3, { trace: true });

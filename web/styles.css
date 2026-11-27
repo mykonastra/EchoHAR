@@ -116,7 +116,9 @@ h2 { font-size: 19px; font-weight: 650; letter-spacing: -.035em; }
 .request-table .cached { margin-left: 4px; color: var(--muted); font: 11px/1 var(--mono); }
 .tied-mark { display: block; color: var(--muted); font: 11px/1.4 "Segoe UI", sans-serif; }
 .call-site, .source-heading { text-align: left; }
-.source-name { display: inline-flex; max-width: min(23ch, 26cqw); vertical-align: bottom; color: var(--plum); }
+.source-location { display: inline; }
+.source-name { display: inline-flex; max-width: min(23ch, 26cqw); vertical-align: bottom; color: var(--plum); cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
+.source-full { display: block; max-width: min(36ch, 80cqw); white-space: normal; overflow-wrap: anywhere; padding: 4px 0; user-select: all; }
 .script-file { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .script-line { flex: none; }
 .mobile-source-label { display: none; }
@@ -138,6 +140,7 @@ h2 { font-size: 19px; font-weight: 650; letter-spacing: -.035em; }
 .empty-state p:last-child { color: var(--muted); font-size: 14px; line-height: 1.5; }
 .page-foot { display: flex; justify-content: space-between; gap: 8px 20px; flex-wrap: wrap; padding: 15px 2px 24px; color: var(--muted); font-size: 12px; }
 .compare-captures { overflow: hidden; }
+.local-ports-option { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 12px; padding: 7px clamp(14px, 2vw, 25px); border-bottom: 1px solid var(--line); color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
 .pair-slots { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); }
 .pair-slot { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 19px clamp(14px, 2vw, 25px); }
 .pair-slot + .pair-slot { border-left: 1px solid var(--line); }

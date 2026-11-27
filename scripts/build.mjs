@@ -19,17 +19,20 @@ function replaceOnce(template, pattern, generate) {
   if (!pattern.test(template)) throw Error('Missing template marker: ' + pattern);
   return template.replace(pattern, generate);
 }
-const [template, css, manifest, capture, analysis, demo, refine, report, compare, app] = await Promise.all([
+const [template, css, manifest, capture, analysis, demo, refine, report, compare, ports, app] = await Promise.all([
   read('web/index.html'), read('web/styles.css'), read('package.json'), wrapModule('src/capture.mjs', ['parseCaptureBytes', 'CaptureArchiveError']),
-  wrapModule('src/analyze.mjs', ['analyzeHar', 'compareResourceEvidence']),
+  wrapModule('src/analyze.mjs', ['analyzeHar', 'compareResourceEvidence', 'varyFields']),
   wrapModule('src/demo.mjs', ['demoHar', 'fixedDemoHar']), wrapModule('src/refine-case.mjs', ['refineTraces']), wrapModule('src/report.mjs', ['formatMarkdown']),
   wrapModule('src/compare.mjs', ['compareResults', 'formatComparisonMarkdown'], [
     "import { compareResourceEvidence } from './analyze.mjs';",
+  ]), wrapModule('src/local-ports.mjs', ['findLocalPortPair', 'comparePortPair'], [
+    "import { analyzeHar, varyFields } from './analyze.mjs';",
+    "import { compareResults } from './compare.mjs';",
   ]), read('web/app.mjs'),
 ]);
-const entry = app.replace(/^import\s*\{[^}]+\}\s*from\s*['"]\.\.\/src\/(?:analyze|demo|refine-case|report|compare|capture)\.mjs['"];?\s*$/gm, '');
+const entry = app.replace(/^import\s*\{[^}]+\}\s*from\s*['"]\.\.\/src\/(?:analyze|demo|refine-case|report|compare|capture|local-ports)\.mjs['"];?\s*$/gm, '');
 if (/^(?:import|export)\s/m.test(entry)) throw Error('Unexpected module in browser entry point.');
-const script = [capture, analysis, demo, refine, report, compare, entry].join('\n\n').replace(/<\/script/gi, '<\\/script');
+const script = [capture, analysis, demo, refine, report, compare, ports, entry].join('\n\n').replace(/<\/script/gi, '<\\/script');
 const policy = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'";
 let html = replaceOnce(template, /<head>/i, () => `<head>\n  <meta http-equiv="Content-Security-Policy" content="${policy}">`);
 const version = JSON.parse(manifest).version;

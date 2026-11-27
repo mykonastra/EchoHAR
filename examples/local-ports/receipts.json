@@ -1,0 +1,207 @@
+{
+  "browser": "157.0.8103.80",
+  "recordings": [
+    {
+      "side": "before",
+      "filename": "before.har.zip",
+      "origin": "http://127.0.0.1:50712",
+      "receipts": 1,
+      "visible": "2 balcony tickets"
+    },
+    {
+      "side": "after",
+      "filename": "after.har.zip",
+      "origin": "http://127.0.0.1:50716",
+      "receipts": 3,
+      "visible": "2 balcony tickets"
+    }
+  ],
+  "strict": {
+    "exitCode": 3,
+    "report": {
+      "schemaVersion": 1,
+      "windowMs": 5000,
+      "before": {
+        "eligibleRequests": 2,
+        "repeatCount": 0,
+        "overlapCount": 0,
+        "repeatBytes": 0,
+        "unknownByteCount": 0
+      },
+      "after": {
+        "eligibleRequests": 4,
+        "repeatCount": 2,
+        "overlapCount": 2,
+        "repeatBytes": 426,
+        "unknownByteCount": 0,
+        "tiedStarts": true
+      },
+      "counts": {
+        "reduced": 0,
+        "increased": 0,
+        "mixed": 0,
+        "unchanged": 0,
+        "baselineOnly": 0,
+        "candidateOnly": 1,
+        "coverageChanged": 0
+      },
+      "coverage": {
+        "beforeRoutes": 2,
+        "afterRoutes": 2,
+        "sharedRoutes": 0,
+        "sharedResources": 0
+      },
+      "rows": [
+        {
+          "id": "R01",
+          "method": "GET",
+          "state": "candidate-only",
+          "before": {
+            "requests": 0,
+            "repeatCount": 0,
+            "overlapCount": 0,
+            "repeatBytes": 0,
+            "unknownByteCount": 0
+          },
+          "after": {
+            "requests": 3,
+            "repeatCount": 2,
+            "overlapCount": 2,
+            "repeatBytes": 426,
+            "unknownByteCount": 0,
+            "tiedStarts": true
+          },
+          "repeatDelta": null,
+          "overlapDelta": null,
+          "byteDelta": null
+        }
+      ]
+    }
+  },
+  "paired": {
+    "exitCode": 1,
+    "report": {
+      "schemaVersion": 1,
+      "windowMs": 5000,
+      "pairedLocalPorts": true,
+      "before": {
+        "eligibleRequests": 2,
+        "repeatCount": 0,
+        "overlapCount": 0,
+        "repeatBytes": 0,
+        "unknownByteCount": 0
+      },
+      "after": {
+        "eligibleRequests": 4,
+        "repeatCount": 2,
+        "overlapCount": 2,
+        "repeatBytes": 426,
+        "unknownByteCount": 0,
+        "tiedStarts": true
+      },
+      "counts": {
+        "reduced": 0,
+        "increased": 1,
+        "mixed": 0,
+        "unchanged": 0,
+        "baselineOnly": 0,
+        "candidateOnly": 0,
+        "coverageChanged": 0
+      },
+      "coverage": {
+        "beforeRoutes": 2,
+        "afterRoutes": 2,
+        "sharedRoutes": 2,
+        "sharedResources": 2
+      },
+      "rows": [
+        {
+          "id": "R01",
+          "method": "GET",
+          "state": "increased",
+          "before": {
+            "requests": 1,
+            "repeatCount": 0,
+            "overlapCount": 0,
+            "repeatBytes": 0,
+            "unknownByteCount": 0
+          },
+          "after": {
+            "requests": 3,
+            "repeatCount": 2,
+            "overlapCount": 2,
+            "repeatBytes": 426,
+            "unknownByteCount": 0,
+            "tiedStarts": true
+          },
+          "repeatDelta": 2,
+          "overlapDelta": 2,
+          "byteDelta": 426
+        }
+      ]
+    }
+  },
+  "reverse": {
+    "exitCode": 0,
+    "report": {
+      "schemaVersion": 1,
+      "windowMs": 5000,
+      "pairedLocalPorts": true,
+      "before": {
+        "eligibleRequests": 4,
+        "repeatCount": 2,
+        "overlapCount": 2,
+        "repeatBytes": 426,
+        "unknownByteCount": 0,
+        "tiedStarts": true
+      },
+      "after": {
+        "eligibleRequests": 2,
+        "repeatCount": 0,
+        "overlapCount": 0,
+        "repeatBytes": 0,
+        "unknownByteCount": 0
+      },
+      "counts": {
+        "reduced": 1,
+        "increased": 0,
+        "mixed": 0,
+        "unchanged": 0,
+        "baselineOnly": 0,
+        "candidateOnly": 0,
+        "coverageChanged": 0
+      },
+      "coverage": {
+        "beforeRoutes": 2,
+        "afterRoutes": 2,
+        "sharedRoutes": 2,
+        "sharedResources": 2
+      },
+      "rows": [
+        {
+          "id": "R01",
+          "method": "GET",
+          "state": "reduced",
+          "before": {
+            "requests": 3,
+            "repeatCount": 2,
+            "overlapCount": 2,
+            "repeatBytes": 426,
+            "unknownByteCount": 0,
+            "tiedStarts": true
+          },
+          "after": {
+            "requests": 1,
+            "repeatCount": 0,
+            "overlapCount": 0,
+            "repeatBytes": 0,
+            "unknownByteCount": 0
+          },
+          "repeatDelta": -2,
+          "overlapDelta": -2,
+          "byteDelta": -426
+        }
+      ]
+    }
+  }
+}

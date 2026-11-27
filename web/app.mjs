@@ -4,6 +4,7 @@ import { demoHar, fixedDemoHar } from '../src/demo.mjs';
 import { refineTraces } from '../src/refine-case.mjs';
 import { formatMarkdown } from '../src/report.mjs';
 import { compareResults, formatComparisonMarkdown } from '../src/compare.mjs';
+import { findLocalPortPair, comparePortPair } from '../src/local-ports.mjs';
 
 ;(() => {
   const get = id => document.getElementById(id);
@@ -81,6 +82,7 @@ import { compareResults, formatComparisonMarkdown } from '../src/compare.mjs';
   let pair = { before: null, after: null };
   let pairExample = 'storefront';
   let savedComparison;
+  let localPorts;
   let comparison;
   let visibleRoutes = 40;
   const sides = ['before', 'after'];
@@ -139,9 +141,13 @@ import { compareResults, formatComparisonMarkdown } from '../src/compare.mjs';
         ' unresolved because of missing durations or tied start times.',
       result.tiedStarts && 'Requests with the same recorded start time have no known order.',
     ].filter(Boolean).join(' ');
-    get('input-note').hidden = !result.unusableEntries;
-    get('input-note').textContent = result.unusableEntries
-      ? 'Incomplete input: ' + quantity(result.unusableEntries, 'potentially eligible entry', 'potentially eligible entries') + ' could not be read.' : '';
+    get('input-note').hidden = !result.unusableEntries && !result.unassignedPageEntries;
+    get('input-note').textContent = [
+      result.unusableEntries && 'Incomplete input: ' + quantity(result.unusableEntries, 'potentially eligible entry', 'potentially eligible entries') + ' could not be read.',
+      result.unassignedPageEntries && 'The capture does not identify the page for ' + quantity(result.unassignedPageEntries, 'eligible request') +
+        '. These requests count toward eligible calls. Repeat groups include only requests that can be assigned to a page.',
+      result.pageOverlapUncertain && 'Additional overlaps are possible. Record one page at a time to check them.',
+    ].filter(Boolean).join(' ');
     get('byte-note').hidden = !result.unknownByteCount && !result.ambiguousTransfer;
     const unknown = result.unknownByteCount;
     get('byte-note').textContent = [
@@ -194,6 +200,7 @@ import { compareResults, formatComparisonMarkdown } from '../src/compare.mjs';
       : 'Record the action with HTTP(S) GET or HEAD requests, then open that capture.');
     if (filter === 'overlap') return empty('No confirmed overlapping groups', 'Select All groups to inspect the other requests.');
     if (result.traceSplit) return empty('No strict repeat groups', 'Trace headers differ. Enable Ignore traceparent to recheck.');
+    if (result.unassignedPageEntries) return empty('No confirmed repeat groups', 'Some requests have no recorded page. Record one page at a time to check for repeats.');
     if (result.unusableEntries) return empty('No repeats among readable requests', 'Export a fresh capture to check the omitted entries.');
     return empty('No repeated requests', 'Try a wider repeat window or inspect another capture.');
   }
@@ -282,11 +289,14 @@ import { compareResults, formatComparisonMarkdown } from '../src/compare.mjs';
         if (source) {
           const name = source.slice(source.lastIndexOf('/') + 1) || source;
           const location = /^(.*?)(:\d+(?::\d+)?)$/.exec(name);
-          const filename = make('span', 'source-name');
+          const details = make('details', 'source-location');
+          const filename = make('summary', 'source-name');
           filename.append(make('span', 'script-file', location ? location[1] : name));
           if (location) filename.append(make('span', 'script-line', location[2]));
           filename.title = source;
-          cell.append(make('span', 'mobile-source-label', 'Called from '), filename);
+          filename.setAttribute('aria-label', 'Full call site for ' + name);
+          details.append(filename, make('code', 'source-full', source));
+          cell.append(make('span', 'mobile-source-label', 'Called from '), details);
         } else {
           cell.textContent = '—';
           cell.classList.add('missing-source');
@@ -416,14 +426,16 @@ import { compareResults, formatComparisonMarkdown } from '../src/compare.mjs';
     const trace = comparison?.counts.traceUnknown;
     const transfer = comparison?.before.ambiguousTransfer || comparison?.after.ambiguousTransfer;
     const unusable = comparison?.before.unusableEntries || comparison?.after.unusableEntries;
+    const unassigned = comparison?.before.unassignedPageEntries || comparison?.after.unassignedPageEntries;
     const mixed = comparison?.counts.mixed;
     const note = get('coverage-note');
-    note.hidden = !unmatched && !changed && !timing && !trace && !transfer && !mixed && !unusable && !partial && !noSharedResource;
+    note.hidden = !unmatched && !changed && !timing && !trace && !transfer && !mixed && !unusable && !unassigned && !partial && !noSharedResource;
     note.textContent = [
         coverage?.sharedRoutes === 0 && 'Inconclusive comparison. The two captures share no eligible routes. Record the same interaction in both runs.',
         noSharedResource && coverage.sharedRoutes > 0 && 'Inconclusive comparison. Shared paths contain no comparable resource variants.',
         partial && 'A shared resource variant regressed. Other variants changed coverage, so whole-route deltas are unavailable.',
-        changed && 'Coverage changed on a shared route. The requested resources or their successful responses differ between recordings. Read the counts for each capture separately.',
+        changed && (unassigned ? 'Some resource variants could not be matched across the two recordings.' :
+          'Coverage changed on a shared route. The requested resources or their successful responses differ between recordings. Read the counts for each capture separately.'),
         unmatched && coverage.sharedRoutes > 0 && 'Some routes were observed in only one capture.',
         timing && 'Missing durations or tied starts leave some overlaps uncertain. Ranges show confirmed through possible counts.',
         trace && 'Different trace headers could explain the observed change. Review the requests before enabling Ignore traceparent.',
@@ -431,6 +443,9 @@ import { compareResults, formatComparisonMarkdown } from '../src/compare.mjs';
         mixed && 'Mixed means increases and decreases occurred in this route, including changes on different resources that can cancel in the totals.',
         unusable && 'Incomplete input: some potentially eligible entries could not be read. Before: ' +
           number.format(comparison.before.unusableEntries || 0) + '. After: ' + number.format(comparison.after.unusableEntries || 0) + '.',
+        unassigned && 'Eligible requests with no recorded page: ' + number.format(comparison.before.unassignedPageEntries || 0) + ' before, ' +
+          number.format(comparison.after.unassignedPageEntries || 0) + ' after. They are included in eligible calls and excluded from repeat groups.',
+        (comparison?.before.pageOverlapUncertain || comparison?.after.pageOverlapUncertain) && 'Additional overlaps are possible. Record one page at a time to check them.',
         comparison?.counts.inputUnknown && 'For routes marked Incomplete input, omitted entries could change the direction of the comparison.',
       ].filter(Boolean).join(' ');
     get('pair-coverage').textContent = coverage ? [
@@ -451,6 +466,8 @@ import { compareResults, formatComparisonMarkdown } from '../src/compare.mjs';
       let state;
       if (!comparison.before.eligibleRequests || !comparison.after.eligibleRequests) {
         state = empty('Too little data to compare', 'Both captures need eligible HTTP(S) GET or HEAD requests from the same action.');
+      } else if (unassigned) {
+        state = empty('No confirmed repeat groups', 'Some requests have no recorded page. Record one page at a time to check for repeats.');
       } else if (!coverage.sharedResources) {
         state = empty('No comparable resources', 'Record both runs with the same URL, headers and test data.');
       } else if (split) {
@@ -478,13 +495,16 @@ import { compareResults, formatComparisonMarkdown } from '../src/compare.mjs';
       const endpoint = make('th', 'route-name-cell');
       endpoint.scope = 'row';
       const { origin, path } = parts(route.endpoint);
+      const afterOrigin = route.afterEndpoint && parts(route.afterEndpoint).origin;
+      const observedOrigin = afterOrigin && afterOrigin !== origin && route.after.requests
+        ? (route.before.requests ? origin + ' → ' + afterOrigin : afterOrigin) : origin;
       const routeName = make('button', 'route-name');
       routeName.type = 'button';
       routeName.setAttribute('aria-haspopup', 'dialog');
-      routeName.setAttribute('aria-label', 'Inspect repeat groups for ' + route.method + ' ' + route.endpoint);
+      routeName.setAttribute('aria-label', 'Inspect repeat groups for ' + route.method + ' ' + path + ' · ' + observedOrigin);
       routeName.addEventListener('click', () => openEvidence(route));
       routeName.append(make('span', 'method', route.method), make('span', '', path));
-      endpoint.append(routeName, make('span', 'route-origin', route.id + ' · ' + origin));
+      endpoint.append(routeName, make('span', 'route-origin', route.id + ' · ' + observedOrigin));
       const state = make('td', 'route-state');
       state.append(make('span', 'change-label ' + route.state, route.partialCoverage ? stateLabels[route.state] + ' on shared variant' : stateLabels[route.state]));
       tr.append(endpoint, state);
@@ -510,19 +530,26 @@ import { compareResults, formatComparisonMarkdown } from '../src/compare.mjs';
     const groups = {};
     selector.replaceChildren();
     for (const side of sides) {
-      groups[side] = pair[side].result.groups.filter(group => group.method === route.method && group.endpoint === route.endpoint);
+      const endpoint = side === 'after' ? (route.afterEndpoint ?? route.endpoint) : route.endpoint;
+      groups[side] = pair[side].result.groups.filter(group => group.method === route.method && group.endpoint === endpoint);
       const label = side === 'before' ? 'Before' : 'After';
       const option = make('option', '', label + ' · ' + pair[side].name);
       option.value = side;
       selector.append(option);
     }
     selector.value = groups.after.length ? 'after' : 'before';
-    get('evidence-warning').hidden = route.state !== 'input-unknown';
     let index = 0;
     function showGroup() {
       const side = selector.value;
       const available = groups[side];
       const group = available[index];
+      const pageGap = pair[side].result.unassignedPageEntries && (route.state === 'coverage-changed' || route.partialCoverage);
+      const warning = get('evidence-warning');
+      warning.hidden = route.state !== 'input-unknown' && !pageGap;
+      warning.textContent = [
+        route.state === 'input-unknown' && 'Only readable requests appear here. Omitted entries could change the result for this route. Record the action again to verify it.',
+        pageGap && 'This capture contains requests with no recorded page. The timeline shows confirmed groups only.',
+      ].filter(Boolean).join(' ');
       get('evidence-groups').hidden = available.length < 2;
       get('evidence-prev').disabled = index === 0;
       get('evidence-next').disabled = index + 1 >= available.length;
@@ -532,7 +559,8 @@ import { compareResults, formatComparisonMarkdown } from '../src/compare.mjs';
       if (group) showInspector(group, timeline, 0);
       else {
         const readableOnly = route.state === 'input-unknown' && pair[side].result.unusableEntries;
-        timeline.replaceChildren(empty(readableOnly ? 'No repeat group among readable requests' : 'No repeat group on this side',
+        timeline.replaceChildren(empty(readableOnly ? 'No repeat group among readable requests' :
+          pageGap ? 'No confirmed repeat group on this side' : 'No repeat group on this side',
           'Switch captures to see the matching repeated requests.'));
       }
     }
@@ -575,7 +603,16 @@ import { compareResults, formatComparisonMarkdown } from '../src/compare.mjs';
     get('pair-demo').hidden = pairExample === 'storefront';
     get('restore-pair').hidden = !savedComparison || savedComparison.example !== null;
     get('replay-refine').hidden = pairExample === 'refine';
-    comparison = pair.before && pair.after ? compareResults(pair.before.result, pair.after.result) : null;
+    get('local-ports-option').hidden = !localPorts;
+    get('local-ports-note').textContent = localPorts
+      ? 'Before ' + localPorts.before + ' · After ' + localPorts.after + '. Enable only if both recordings used the same service.' +
+        (localPorts.strictPaths.size ? ' Captured headers require exact origin matching on ' + quantity(localPorts.strictPaths.size, 'path') + '.' : '') : '';
+    comparison = null;
+    if (pair.before && pair.after) {
+      comparison = localPorts && get('pair-local-ports').checked
+        ? comparePortPair(pair.before.result, pair.after.har, localPorts)
+        : compareResults(pair.before.result, pair.after.result);
+    }
     showTraceNote(get('pair-trace-note'), get('compare-ignore-traceparent').checked,
       pair.before?.result.traceSplit || pair.after?.result.traceSplit);
     const metrics = get('pair-metrics');
@@ -590,7 +627,8 @@ import { compareResults, formatComparisonMarkdown } from '../src/compare.mjs';
         const uncertain = label === 'Repeat transfer' && (comparison.before.unknownByteCount || comparison.after.unknownByteCount ||
           comparison.before.ambiguousTransfer || comparison.after.ambiguousTransfer) ||
           label === 'Overlaps' && (comparison.before.unknownOverlapCount || comparison.after.unknownOverlapCount);
-        const incomplete = comparison.before.unusableEntries || comparison.after.unusableEntries;
+        const incomplete = comparison.before.unusableEntries || comparison.after.unusableEntries ||
+          comparison.before.unassignedPageEntries || comparison.after.unassignedPageEntries;
         const renderValues = separate || uncertain || incomplete || comparison.before.traceSplit || comparison.after.traceSplit ? observations : transition;
         value.append(renderValues(format(comparison.before), format(comparison.after)));
         block.append(make('dt', '', label), value);
@@ -603,11 +641,16 @@ import { compareResults, formatComparisonMarkdown } from '../src/compare.mjs';
     showRoutes();
   }
 
-  function pairResult(har) {
+  function pairResult(har, settings) {
     return analyzeHar(har, {
-      windowMs: Number(get('pair-window').value),
-      ignoreTraceparent: get('compare-ignore-traceparent').checked,
+      windowMs: Number(settings?.window ?? get('pair-window').value),
+      ignoreTraceparent: settings?.ignoreTraceparent ?? get('compare-ignore-traceparent').checked,
     });
+  }
+  function resetPortPair() {
+    get('pair-local-ports').checked = false;
+    localPorts = !pairExample && pair.before && pair.after
+      ? findLocalPortPair(pair.before.har, pair.after.har) : null;
   }
   function resetPairReads() {
     for (const side of sides) {
@@ -631,6 +674,7 @@ import { compareResults, formatComparisonMarkdown } from '../src/compare.mjs';
       after: { name: refine ? 'Refine 5.0.6' : 'Storefront · revised', har: after, result: pairResult(after) },
     };
     pairExample = example;
+    resetPortPair();
     visibleRoutes = 40;
     message('');
     showPair();
@@ -640,6 +684,7 @@ import { compareResults, formatComparisonMarkdown } from '../src/compare.mjs';
     if (!savedComparison) savedComparison = {
       pair, example: pairExample, visibleRoutes, window: get('pair-window').value,
       ignoreTraceparent: get('compare-ignore-traceparent').checked,
+      localPorts, pairPorts: get('pair-local-ports').checked,
     };
     loadPairDemo(example);
   }
@@ -652,6 +697,8 @@ import { compareResults, formatComparisonMarkdown } from '../src/compare.mjs';
     visibleRoutes = savedComparison.visibleRoutes;
     get('pair-window').value = savedComparison.window;
     get('compare-ignore-traceparent').checked = savedComparison.ignoreTraceparent;
+    localPorts = savedComparison.localPorts;
+    get('pair-local-ports').checked = savedComparison.pairPorts;
     savedComparison = undefined;
     message('');
     showPair();
@@ -667,12 +714,18 @@ import { compareResults, formatComparisonMarkdown } from '../src/compare.mjs';
     try {
       const har = await decodeCapture(file);
       if (ticket !== pairReads[side]) return;
-      const next = { name: file.name, har, result: pairResult(har) };
-      // Replacing an example starts a real pair; it never compares a personal capture to a sample automatically.
-      if (pairExample) pair = { before: null, after: null };
+      const personal = pairExample && savedComparison?.example === null ? savedComparison : null;
+      const next = { name: file.name, har, result: pairResult(har, personal) };
+      // Sampling a demo must not discard the user's other recording on replacement.
+      if (personal) {
+        pair = personal.pair;
+        get('pair-window').value = personal.window;
+        get('compare-ignore-traceparent').checked = personal.ignoreTraceparent;
+      } else if (pairExample) pair = { before: null, after: null };
       savedComparison = undefined;
       pair[side] = next;
       pairExample = null;
+      resetPortPair();
       visibleRoutes = 40;
       if (location.hash === '#refine' || location.hash === '#storefront') history.replaceState(null, '', '#compare');
       pairMessage(side, '');
@@ -714,8 +767,11 @@ import { compareResults, formatComparisonMarkdown } from '../src/compare.mjs';
     message('');
     if (compare) {
       if (prefillBefore && pairExample && !savedComparison) {
+        get('pair-window').value = get('window-select').value;
+        get('compare-ignore-traceparent').checked = get('inspect-ignore-traceparent').checked;
         pair = { before: { har: currentHar, name: get('capture-name').textContent, result: pairResult(currentHar) }, after: null };
         pairExample = null;
+        resetPortPair();
         visibleRoutes = 40;
         showPair();
       } else if (pairExample && !pair.before) loadPairDemo();
@@ -772,6 +828,11 @@ import { compareResults, formatComparisonMarkdown } from '../src/compare.mjs';
   }
   get('pair-window').addEventListener('change', reanalyzePair);
   get('compare-ignore-traceparent').addEventListener('change', reanalyzePair);
+  get('pair-local-ports').addEventListener('change', () => {
+    visibleRoutes = 40;
+    message('');
+    showPair();
+  });
   get('more-routes').addEventListener('click', () => {
     const firstNew = visibleRoutes;
     visibleRoutes += 40;

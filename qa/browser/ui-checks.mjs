@@ -24,6 +24,126 @@ async function upload(page, name, har) {
   await loaded(page, '#capture-name', name);
 }
 
+async function checkPageAssignments(page, appUrl) {
+  await page.goto('about:blank');
+  await page.goto(appUrl);
+  const node = selector => page.locator(selector);
+  const fixture = (assigned, independentCalls) => {
+    const har = capture({ perGroup: 4, duration: 80 });
+    const offsets = [0, 5, 16000, 16005];
+    har.log.entries.forEach((entry, i) => {
+      entry.startedDateTime = new Date(start + offsets[i]).toISOString();
+      if (assigned.includes(i)) entry.pageref = 'checkout';
+    });
+    for (let i = 0; i < independentCalls; i++) {
+      const extra = structuredClone(har.log.entries[0]);
+      extra.startedDateTime = new Date(start + i * 5).toISOString();
+      extra.request.url = 'https://store.example/orders/0?region=independent';
+      har.log.entries.push(extra);
+    }
+    return har;
+  };
+  const before = fixture([0,2], 1);
+  await upload(page, 'partial-before.har', before);
+  assert.equal(await node('#metric-overlap').innerText(), '0');
+  assert.match(await node('#input-note').innerText(), /page for 2 eligible requests/);
+  assert.match(await node('#input-note').innerText(), /Additional overlaps are possible/);
+  assert.match(await node('#group-list').innerText(), /No confirmed repeat groups/);
+  await node('#mode-compare').click();
+  const replaceAfter = async (name, candidate) => {
+    await node('#after-input').setInputFiles(payload(name, candidate));
+    await loaded(page, '#after-name', name);
+  };
+  await replaceAfter('partial-after.har', fixture([0,1], 1));
+  const uncertain = node('tr[data-state="coverage-changed"]');
+  assert.equal(await uncertain.count(), 1);
+  assert.equal(await uncertain.locator('.transition').count(), 0);
+  assert.match(await node('#coverage-note').innerText(), /2 before, 2 after/);
+  assert.equal(await node('#pair-metrics .transition').count(), 0);
+  await uncertain.locator('.route-name').click();
+  assert.equal(await node('#evidence-timeline tbody tr').count(), 2);
+  assert.match(await node('#evidence-warning').innerText(), /confirmed groups only/);
+  await node('#evidence-side').selectOption('before');
+  assert.match(await node('#evidence-timeline').innerText(), /No confirmed repeat group on this side/);
+  await node('#evidence-close').click();
+  await replaceAfter('partial-independent.har', fixture([0,1], 2));
+  const independent = node('tr[data-state="increased"]');
+  assert.match(await independent.innerText(), /Increased on shared variant/);
+  assert.equal(await independent.locator('.transition').count(), 0);
+  await node('#pair-demo').click();
+  assert.doesNotMatch(await node('#coverage-note').innerText(), /recorded page/);
+}
+
+async function checkLocalComparison(page, appUrl) {
+  await page.goto('about:blank');
+  await page.goto(appUrl);
+  const node = selector => page.locator(selector);
+  const recording = (port, count) => {
+    const har = capture({ perGroup: count });
+    har.log.entries.forEach((entry, i) => {
+      entry.request.url = 'http://127.0.0.1:' + port + '/catalog?item=private-query';
+      const spanId = (i + 1).toString(16).padStart(16, '0');
+      entry.request.headers = [{ name: 'traceparent', value: '00-0123456789abcdef0123456789abcdef-' + spanId + '-01' }];
+      entry._initiator = { type: 'script', stack: { callFrames: [{
+        url: 'https://app.example/' + (i ? 'widget' : 'screen') + '/index.js?secret=private-source', lineNumber: 24,
+      }] } };
+    });
+    return har;
+  };
+  await upload(page, 'baseline.har', recording(3101, 2));
+  await node('#inspect-ignore-traceparent').check();
+  await node('#window-select').selectOption('10000');
+  await node('#mode-compare').click();
+  await loaded(page, '#before-name', 'baseline.har');
+  assert.ok(await node('#compare-ignore-traceparent').isChecked());
+  assert.equal(await node('#pair-window').inputValue(), '10000');
+  assert.ok(await node('#local-ports-option').isHidden());
+  await node('#after-input').setInputFiles(payload('candidate.har', recording(3202, 3)));
+  await loaded(page, '#after-name', 'candidate.har');
+  assert.ok(await node('#local-ports-option').isVisible());
+  assert.match(await node('#local-ports-note').innerText(), /127\.0\.0\.1:3101.*127\.0\.0\.1:3202/);
+  const ports = node('#pair-local-ports');
+  assert.equal(await ports.isChecked(), false);
+  assert.equal(await node('tr[data-state="increased"]').count(), 0);
+  await ports.press('Space');
+  const row = node('tr[data-state="increased"]');
+  await row.waitFor();
+  assert.match(await row.locator('.route-origin').innerText(), /3101.*3202/);
+  await row.locator('button').press('Enter');
+  assert.equal(await node('#evidence-side').inputValue(), 'after');
+  const timeline = node('#evidence-timeline');
+  assert.match(await timeline.locator('.detail-host').first().innerText(), /:3202/);
+  assert.equal(await timeline.locator('tbody tr').count(), 3);
+  await timeline.locator('summary').nth(1).press('Enter');
+  const location = timeline.locator('details[open] code');
+  assert.equal(await location.innerText(), 'https://app.example/widget/index.js:25');
+  await node('#evidence-side').selectOption('before');
+  assert.match(await timeline.locator('.detail-host').first().innerText(), /:3101/);
+  assert.equal(await timeline.locator('tbody tr').count(), 2);
+  await page.keyboard.press('Escape');
+  await node('#copy-report').click();
+  assert.doesNotMatch(await node('#manual-copy').inputValue(), /127\.0\.0\.1|3101|3202|private-query|widget\/|candidate\.har/);
+  await node('#after-input').setInputFiles(payload('broken.har', Buffer.from('{')));
+  await page.waitForFunction(() => document.getElementById('message').textContent.includes('Could not open'));
+  assert.ok(await ports.isChecked());
+  await node('#replay-refine').click();
+  await loaded(page,'#pair-title','Refine #7132');
+  assert.ok(await node('#local-ports-option').isHidden());
+  await node('#restore-pair').click();
+  await loaded(page, '#after-name', 'candidate.har');
+  assert.ok(await ports.isChecked());
+  await node('#replay-refine').click();
+  await loaded(page,'#pair-title','Refine #7132');
+  await node('#after-input').setInputFiles(payload('next.har', recording(3303, 4)));
+  await loaded(page, '#after-name', 'next.har');
+  assert.equal(await node('#before-name').innerText(), 'baseline.har');
+  assert.equal(await node('#pair-window').inputValue(), '10000');
+  assert.ok(await node('#compare-ignore-traceparent').isChecked());
+  assert.equal(await ports.isChecked(), false);
+  assert.match(await node('#local-ports-note').innerText(), /127\.0\.0\.1:3303/);
+  assert.equal(await node('tr[data-state="increased"]').count(), 0);
+}
+
 export async function checkBrowserUi(browser, appUrl = new URL('../../index.html', import.meta.url).href) {
   const context = await browser.newContext({ offline: true, viewport: { width: 1280, height: 840 } });
   try {
@@ -195,6 +315,8 @@ export async function checkBrowserUi(browser, appUrl = new URL('../../index.html
     assert.match(await node('#evidence-timeline').innerText(), /No repeat group among readable requests/);
     assert.ok(await node('#evidence-warning').isVisible());
     await node('#evidence-close').click();
+    await checkLocalComparison(page, appUrl);
+    await checkPageAssignments(page, appUrl);
     assert.deepEqual(errors, []);
     assert.deepEqual(remote, []);
   } finally {

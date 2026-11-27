@@ -41,7 +41,7 @@
 
 ## 命令行和 CI
 
-仓库根目录带有可复用的 [GitHub Action](action.yml)。先用相同站点来源和测试数据，分别在基线与待审版本运行同一个浏览器测试，核对两次页面结果。使用 Playwright 时，给两次浏览器上下文设置不同的 `recordHar.path`，关闭上下文后文件才会写完。[可运行的录制示例](qa/browser/run.mjs)
+仓库根目录带有可复用的 [GitHub Action](action.yml)。使用相同的测试数据，在基线与待审版本分别运行同一个浏览器测试，核对两次页面结果。默认按完整站点来源匹配。使用 Playwright 时，给两次浏览器上下文设置不同的 `recordHar.path`，关闭上下文后文件才会写完。[可运行的录制示例](qa/browser/run.mjs)
 
 如果测试已经录出了 Playwright 的 `.har.zip`，直接将两份压缩包传给 CLI、离线网页或 Action 即可。工具只展开其中唯一的 `.har` 文件，响应附件保留在压缩包中。支持普通 ZIP 里直接存储或使用 Deflate 压缩的 HAR，单个 HAR 解压上限为 128 MiB。其他格式可手动解压所需的 HAR 后打开。[Playwright 录制说明](https://playwright.dev/docs/mock#recording-a-har-file)
 
@@ -63,6 +63,18 @@ node bin/echohar.mjs --compare before.har.zip after.har.zip --fail-on-regression
 ```
 
 步骤会输出 `verdict` 和 `exit_code`。只有 `clear` 会通过，`regression`、`inconclusive` 和 `error` 会让这一步失败。无需安装项目依赖，也不需要仓库写权限。希望分享交互演示时，可将根目录 HTML 作为静态页面，在站点地址后加上 `#refine` 直达实录。[GitHub Pages 配置说明](https://docs.github.com/en/pages/getting-started-with-github-pages/configuring-a-publishing-source-for-your-github-pages-site)
+
+### 两次本地测试分配到了不同端口
+
+售票示例的两个服务器分别使用系统分配的端口，两次页面都显示 **2 balcony tickets**。在 **Compare** 中载入[修改前 ZIP](examples/local-ports/before.har.zip) 和[修改后 ZIP](examples/local-ports/after.har.zip)。默认比较会提示没有重合资源。确认这是同一服务的两次运行后，勾选 **Pair local ports**，点开余票接口，可以看到 GET 从 1 次增至 3 次，多出了两次重叠。[服务端收据](examples/local-ports/receipts.json)
+
+```sh
+node bin/echohar.mjs --compare examples/local-ports/before.har.zip examples/local-ports/after.har.zip --pair-local-ports --fail-on-regression
+```
+
+这条命令预期返回 **1**。在 Action 中使用 `pair_local_ports: 'true'` 有相同效果。只有每份抓包各含一个 HTTP(S) 回环来源、协议和主机名一致、端口不同时，才可启用。浏览器随端口变化的 Host、authority、Origin 和 Referer 字段可参与配对。响应通过 `Vary` 指明依赖这些字段时，对应路径保留原端口。凭证、查询值、自定义请求头及第三方请求均保留原有匹配规则。安装下文的浏览器测试依赖后，运行 `node qa/browser/local-ports.mjs` 可自行重录。[录制脚本](qa/browser/local-ports.mjs)
+
+### 命令行
 
 使用 Node.js 22 或更高版本，在仓库目录运行。所有命令均可直接执行，无需安装第三方包。
 
@@ -105,6 +117,8 @@ node bin/echohar.mjs capture.har --format json
 如果 HAR 包含 Chrome 的请求发起信息，详情会显示源码文件和行号。轮询、重试和缓存重新验证都可能产生合理的重复，可以结合发起位置判断原因。如果相邻请求仅因 `traceparent` 不同而分开，严格模式会提示复查。勾选 **Ignore traceparent** 或使用 CLI 的 `--ignore-traceparent` 可以合并比较，遇到 `Vary: traceparent` 或 `Vary: *` 时仍保留差异。认证信息、Cookie 和其他请求头仍参与匹配。
 
 ## 本机显示与分享
+
+请求头值两端的 HTTP 空格和制表符不影响匹配。每份导出文件可以独立命名页面。如果部分请求记录了页面标识，或抓包声明了多个页面，缺少页面标识的请求仍计入总流量，但无法据此确认重复。报告会提示哪些比较受到影响，其他资源上证据完整的增加仍能触发回归检查。如果所有请求均无页面标识，且抓包也没有声明多个页面，工具按一个可观察范围处理。响应状态缺失时，也可能无法确认该资源是否获得过成功响应。
 
 本机页面会显示主机名、路径和可用的调用位置。默认导出的 Markdown 和 JSON 只用组编号标识接口，保留次数和传输统计。JSON 还包含相对时间、状态码和缓存标记。报告会省略网址、文件名、源码位置、绝对时间、请求头、Cookie 和正文。命令行显式传入 `--include-endpoints` 会输出接口的主机名和路径，分享前请核对其中的内容。
 

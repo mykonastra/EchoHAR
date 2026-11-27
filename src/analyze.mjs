@@ -3,6 +3,16 @@ const nsPerMs = 1_000_000n;
 // Keep the full resource keys private. Equality and change direction are safe to expose.
 const captureResources = new WeakMap();
 
+function compatiblePages(left, right) {
+  // Page IDs are local to each export. A consistently unnamed capture still
+  // has one scope, just like a capture containing one consistently named page.
+  if (left.otherPages?.size !== right.otherPages?.size) return false;
+  if (!left.otherPages) return true;
+  const leftHasUnassigned = left.firstPage === undefined || left.otherPages.has(undefined);
+  const rightHasUnassigned = right.firstPage === undefined || right.otherPages.has(undefined);
+  return leftHasUnassigned === rightHasUnassigned;
+}
+
 export function compareResourceEvidence(before, after, method, endpoint) {
   const key = method + ' ' + endpoint;
   const initial = captureResources.get(before)?.get(key);
@@ -20,6 +30,7 @@ export function compareResourceEvidence(before, after, method, endpoint) {
   for (const [resource, left] of initial) {
     const right = current.get(resource);
     if (!right || !left.comparable || !right.comparable || left.success !== right.success ||
+        (!left.success && (left.unknownStatus || right.unknownStatus)) || !compatiblePages(left, right) ||
         left.vary.size !== right.vary.size || [...left.vary].some(name => !right.vary.has(name))) {
       traceMayHideIncrease ||= Boolean(left.traceRepeats || right?.traceRepeats);
       continue;
@@ -101,13 +112,22 @@ function durationNs(ms) {
   return (coefficient + divisor - 1n) / divisor;
 }
 
+// HTTP field framing allows SP and HTAB. Other characters, including
+// non-breaking space and whitespace inside a quoted value, remain evidence.
+function trimFieldWhitespace(value) {
+  let start = 0, end = value.length;
+  while (start < end && (value[start] === ' ' || value[start] === '\t')) start++;
+  while (end > start && (value[end - 1] === ' ' || value[end - 1] === '\t')) end--;
+  return value.slice(start, end);
+}
+
 function pairsForIdentity(items, headers) {
   if (items === undefined) return undefined;
   if (!Array.isArray(items)) return null;
   const pairs = [];
   for (const item of items) {
     if (typeof item?.name !== 'string' || typeof item.value !== 'string') return null;
-    pairs.push([headers ? item.name.toLowerCase() : item.name, item.value]);
+    pairs.push(headers ? [item.name.toLowerCase(), trimFieldWhitespace(item.value)] : [item.name, item.value]);
   }
   // Header order across names is immaterial. Stable sort preserves repeated fields.
   if (headers) pairs.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
@@ -146,7 +166,7 @@ function initiatorLocation(initiator) {
 
 const fieldName = /^[!#$%&'*+.^_`|~0-9a-z-]+$/i;
 
-function varyFields(headers) {
+export function varyFields(headers) {
   if (headers === undefined) return [];
   if (!Array.isArray(headers)) return null;
   const vary = new Set();
@@ -155,12 +175,25 @@ function varyFields(headers) {
     if (header.name.toLowerCase() !== 'vary') continue;
     if (typeof header.value !== 'string') return null;
     for (const token of header.value.split(',')) {
-      const name = token.trim().toLowerCase();
+      const name = trimFieldWhitespace(token).toLowerCase();
+      if (!name) continue; // Empty members in an HTTP list carry no field name.
       if (name === '*' || !fieldName.test(name)) return null;
       vary.add(name);
     }
   }
   return [...vary].sort();
+}
+
+function recordedStatus(value) {
+  return Number.isInteger(value) && (value === 0 || (value >= 100 && value <= 599)) ? value : null;
+}
+
+function isSuccessful(status) {
+  return (status >= 200 && status < 300) || status === 304;
+}
+
+function namedPage(value) {
+  return typeof value === 'string' && value.trim() !== '' ? value : undefined;
 }
 
 function gapScope(entry) {
@@ -177,14 +210,14 @@ function gapScope(entry) {
 
 function addUnassignedGap(gaps, entry) {
   const key = gapScope(entry);
-  if (!gaps.has(key)) gaps.set(key, { count: 0, vary: new Set(), wildcard: false, success: false });
+  if (!gaps.has(key)) gaps.set(key, { count: 0, vary: new Set(), wildcard: false, maySucceed: false });
   const scope = gaps.get(key);
   scope.count++;
   const fields = varyFields(entry?.response?.headers);
   if (fields === null) scope.wildcard = true;
   else for (const name of fields) scope.vary.add(name);
-  const status = entry?.response?.status;
-  scope.success ||= Number.isInteger(status) && ((status >= 200 && status < 300) || status === 304);
+  const status = recordedStatus(entry?.response?.status);
+  scope.maySucceed ||= status === null || isSuccessful(status);
 }
 
 function parseRequest(entry, index) {
@@ -210,21 +243,21 @@ function parseRequest(entry, index) {
   for (const [name, value] of headers ?? []) {
     if (name === 'transfer-encoding') return null;
     if (name !== 'content-length') continue;
-    const length = value.trim();
-    if (!/^\d+$/.test(length)) return undefined;
-    if (!/^0+$/.test(length)) return null;
+    if (!/^\d+$/.test(value)) return undefined;
+    if (!/^0+$/.test(value)) return null;
   }
   const cookies = pairsForIdentity(request.cookies, false);
-  if (cookies === null || (entry.pageref !== undefined && typeof entry.pageref !== 'string')) return undefined;
+  if (cookies === null || (entry.pageref != null && typeof entry.pageref !== 'string')) return undefined;
+  const page = namedPage(entry.pageref);
   // Even when its time is unusable, a signed request and its response can
   // still establish Vary protection or the availability of that resource.
   const start = typeof entry.startedDateTime === 'string' ? timestampNs(entry.startedDateTime) : null;
 
   const response = entry.response;
-  const status = response?.status;
+  const status = recordedStatus(response?.status);
   const bytes = response?._transferSize;
   const cacheFlag = entry._fromCache ?? response?._fromCache;
-  const key = fields => JSON.stringify([entry.pageref, request.method, url.href, fields, cookies]);
+  const key = fields => JSON.stringify([page, request.method, url.href, fields, cookies]);
   const identity = key(headers);
   const vary = varyFields(response?.headers);
   const protectedVary = vary === null || vary.includes('traceparent');
@@ -240,13 +273,13 @@ function parseRequest(entry, index) {
     identity, traceIdentity, hasTrace, protectedVary, resourceKey,
     strictResourceKey: hasTrace ? JSON.stringify([request.method, url.href, cookies, headers]) : resourceKey,
     vary,
-    method: request.method, url: url.href,
+    method: request.method, url: url.href, page,
     endpoint: url.origin + url.pathname,
     initiator: initiatorLocation(entry._initiator),
     index,
     start,
     durationMs: Number.isFinite(entry.time) && entry.time >= 0 ? entry.time : null,
-    status: Number.isInteger(status) && (status === 0 || (status >= 100 && status <= 599)) ? status : null,
+    status,
     bytes: Number.isSafeInteger(bytes) && bytes >= 0 ? bytes : null,
     cache: status === 304 || cacheFlag === true || cacheFlag === 'disk' || cacheFlag === 'memory' ||
       response?._fromDiskCache === true || response?._fromMemoryCache === true ||
@@ -294,6 +327,41 @@ function measureTiming(records, begin, end, visit) {
     at = next;
   }
   return { overlaps, possible };
+}
+
+function pageMayHideOverlap(records, windowNs) {
+  if (records.length < 2) return false;
+  records.sort(compareTime);
+  const byPage = new Map();
+  let nextAny, nextUnassigned;
+  // A missing call could join any one named page. Walking backwards finds
+  // the nearest reachable missing call through same-page consecutive starts,
+  // without copying every unassigned request into every possible page.
+  for (let end = records.length; end > 0;) {
+    const start = records[end - 1].start;
+    let begin = end - 1;
+    while (begin && records[begin - 1].start === start) begin--;
+    let hasUnassigned = false;
+    for (let i = begin; i < end; i++) hasUnassigned ||= records[i].page === undefined;
+    const direct = nextUnassigned !== undefined && nextUnassigned - start <= windowNs ? nextUnassigned : undefined;
+    for (let i = begin; i < end; i++) {
+      const { page, durationMs } = records[i];
+      if (hasUnassigned && end - begin > 1 && durationMs !== 0) return true;
+      let next = direct;
+      if (page === undefined) {
+        next = nextAny !== undefined && nextAny - start <= windowNs ? nextAny : undefined;
+      } else {
+        const later = byPage.get(page);
+        if (next === undefined && later && later.start - start <= windowNs) next = later.unassigned;
+        byPage.set(page, { start, unassigned: hasUnassigned ? start : next });
+      }
+      if (next !== undefined && (durationMs === null || start + durationNs(durationMs) > next)) return true;
+    }
+    if (hasUnassigned) nextUnassigned = start;
+    nextAny = start;
+    end = begin;
+  }
+  return false;
 }
 
 // Compare each strict cluster with its most permissive trace-only grouping.
@@ -393,8 +461,15 @@ export function analyzeHar(har, { windowMs = 5000, ignoreTraceparent = false } =
   const gaps = new Map();
   const noGaps = [];
   const identified = [];
+  const routeCoverage = new Map();
+  // Completely unnamed exports conventionally have one scope. Once a page
+  // reference is recorded, or multiple pages are declared, two unassigned
+  // requests might belong to different pages.
+  const needsPage = (Array.isArray(har.log.pages) && har.log.pages.length > 1) ||
+    entries.some(entry => namedPage(entry?.pageref) !== undefined);
   let eligibleRequests = 0;
   let unusableEntries = 0;
+  let unassignedPageEntries = 0;
   for (let i = 0; i < entries.length; i++) {
     const row = parseRequest(entries[i], i);
     if (row === undefined) {
@@ -415,15 +490,9 @@ export function analyzeHar(har, { windowMs = 5000, ignoreTraceparent = false } =
     const protectedTrace = protectedCohorts.has(row.resourceKey) ||
       possibleGaps.some(g => g.wildcard || g.vary.has('traceparent'));
     const identity = ignoreTraceparent && !protectedTrace ? row.traceIdentity : row.identity;
-    if (row.start !== null) {
-      if (!byIdentity.has(identity)) byIdentity.set(identity, []);
-      byIdentity.get(identity).push(row);
-      if (!ignoreTraceparent && row.hasTrace && !protectedTrace) traceCandidates.add(row.traceIdentity);
-    }
     const key = row.method + ' ' + row.endpoint;
     if (!resources.has(key)) resources.set(key, new Map());
     const urls = resources.get(key);
-    const successful = (row.status >= 200 && row.status < 300) || row.status === 304;
     const resourceKey = protectedTrace ? row.strictResourceKey : row.resourceKey;
     if (!urls.has(resourceKey)) {
       const missing = possibleGaps.reduce((total, gap) => total + gap.count, 0);
@@ -432,11 +501,28 @@ export function analyzeHar(har, { windowMs = 5000, ignoreTraceparent = false } =
     }
     row.resourceStats = urls.get(resourceKey);
     if (row.start === null) row.resourceStats.missing++;
-    else row.resourceStats.calls++;
+    else {
+      const route = routeCoverage.get(key);
+      if (route) route.count++;
+      else routeCoverage.set(key, { method: row.method, endpoint: row.endpoint, count: 1 });
+      if (needsPage && row.page === undefined) {
+        unassignedPageEntries++;
+        row.resourceStats.comparable = false;
+        row.resourceStats.missingPage = true;
+      } else {
+        if (!byIdentity.has(identity)) byIdentity.set(identity, []);
+        byIdentity.get(identity).push(row);
+        if (!ignoreTraceparent && row.hasTrace && !protectedTrace) traceCandidates.add(row.traceIdentity);
+      }
+      if (!row.resourceStats.calls) row.resourceStats.firstPage = row.page;
+      else if (row.page !== row.resourceStats.firstPage) (row.resourceStats.otherPages ??= new Set()).add(row.page);
+      row.resourceStats.calls++;
+    }
     if (possibleGaps.length && row.hasTrace && !protectedTrace) row.resourceStats.uncertainTraceKey = true;
     if (row.vary === null) row.resourceStats.comparable = false;
     else for (const name of row.vary) row.resourceStats.vary.add(name);
-    row.resourceStats.success ||= successful;
+    row.resourceStats.success ||= isSuccessful(row.status);
+    if (row.status === null) row.resourceStats.unknownStatus = true;
   }
   if (unusableEntries) {
     for (const variants of resources.values()) {
@@ -445,7 +531,7 @@ export function analyzeHar(har, { windowMs = 5000, ignoreTraceparent = false } =
         // comparable observation of a request inside the selected window.
         if (!resource.calls) { variants.delete(key); continue; }
         for (const gap of resource.possibleGaps) {
-          if (gap.wildcard || (gap.success && !resource.success) ||
+          if (gap.wildcard || (gap.maySucceed && !resource.success) ||
               [...gap.vary].some(name => !resource.vary.has(name))) resource.comparable = false;
         }
       }
@@ -453,15 +539,19 @@ export function analyzeHar(har, { windowMs = 5000, ignoreTraceparent = false } =
   }
 
   const clusters = [];
-  // Keep singleton routes visible when comparing captures. A missing route and a
-  // route that ran exactly once carry different evidence about a proposed fix.
-  const routeCoverage = new Map();
+  let pageOverlapUncertain = false;
+  if (unassignedPageEntries) {
+    const pageCohorts = new Map();
+    for (const row of identified) {
+      if (row.start === null || !row.resourceStats.missingPage) continue;
+      if (!pageCohorts.has(row.resourceStats)) pageCohorts.set(row.resourceStats, []);
+      pageCohorts.get(row.resourceStats).push(row);
+    }
+    for (const records of pageCohorts.values()) {
+      if (pageMayHideOverlap(records, windowNs)) { pageOverlapUncertain = true; break; }
+    }
+  }
   for (const records of byIdentity.values()) {
-    const { method, endpoint } = records[0];
-    const key = method + ' ' + endpoint;
-    const route = routeCoverage.get(key);
-    if (route) route.count += records.length;
-    else routeCoverage.set(key, { method, endpoint, count: records.length });
     if (records.length < 2) continue;
     forEachCluster(records, windowNs, (begin, end) => {
       clusters.push(summarizeCluster(records, begin, end));
@@ -481,6 +571,8 @@ export function analyzeHar(har, { windowMs = 5000, ignoreTraceparent = false } =
     windowMs, totalEntries: entries.length, eligibleRequests, skippedEntries: entries.length - eligibleRequests,
     ...(ignoreTraceparent ? { ignoreTraceparent: true } : {}),
     ...(unusableEntries ? { unusableEntries } : {}),
+    ...(unassignedPageEntries ? { unassignedPageEntries } : {}),
+    ...(pageOverlapUncertain ? { pageOverlapUncertain: true } : {}),
     ...trace,
     routes: [...routeCoverage.values()], groups: [],
     repeatCount: 0, overlapCount: 0, repeatBytes: 0, unknownByteCount: 0,

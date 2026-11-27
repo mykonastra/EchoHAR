@@ -5,6 +5,7 @@ import { parseCaptureBytes } from '../src/capture.mjs';
 import { demoHar, fixedDemoHar } from '../src/demo.mjs';
 import { formatMarkdown, publicReport } from '../src/report.mjs';
 import { compareResults, formatComparisonMarkdown, publicComparison } from '../src/compare.mjs';
+import { findLocalPortPair, comparePortPair } from '../src/local-ports.mjs';
 
 process.stdout.on('error', error => {
   // A downstream reader such as head may finish before it consumes the full report.
@@ -33,13 +34,16 @@ const help = `EchoHAR — find repeated requests in a browser capture
                         Output format (default markdown)
   --include-endpoints   Include host and path in the output; review before sharing
   --ignore-traceparent  Ignore traceparent when matching unless a response varies on it
+  --pair-local-ports    With --compare, pair the same loopback host and scheme across
+                        different ports. Each capture must have one loopback origin.
   --fail-on-overlap     Exit 1 for a confirmed overlap. Exit 3 for no eligible calls,
-                        unusable entries, or tracing/timing that could hide an overlap
+                        unusable entries, or an overlap obscured by page references,
+                        tracing or timing
   --fail-on-regression  With --compare, exit 1 if comparable repeats or overlaps rise.
                         Requires two distinct files when both captures are named.
                         Exit 3 if no resource is shared, a repeat-bearing route lacks
-                        comparable coverage or timing, entries are unusable, or tracing
-                        makes the change uncertain
+                        comparable coverage or timing, entries are unusable, page
+                        references are incomplete, or tracing obscures the change
   -h, --help            Print usage
   -V, --version         Print the installed EchoHAR version
 
@@ -60,6 +64,7 @@ function parseArgs(args) {
     else if (arg === '--demo') sources.push({ demo: true });
     else if (arg === '--include-endpoints') opts.includeEndpoints = true;
     else if (arg === '--ignore-traceparent') opts.ignoreTraceparent = true;
+    else if (arg === '--pair-local-ports') opts.pairLocalPorts = true;
     else if (arg === '--compare') opts.compare = true;
     else if (arg === '--fail-on-overlap') opts.failOnOverlap = true;
     else if (arg === '--fail-on-regression') opts.failOnRegression = true;
@@ -76,6 +81,9 @@ function parseArgs(args) {
     else throw Error('Unknown option. Run echohar --help for usage.');
   }
   if (opts.help || opts.version) return opts;
+  if (opts.pairLocalPorts && (!opts.compare || sources.some(s => s.demo))) {
+    throw Error('--pair-local-ports requires --compare with two recorded captures.');
+  }
   if (!opts.compare) {
     if (opts.failOnRegression) throw Error('--fail-on-regression requires --compare.');
     if (sources.length !== 1) throw Error('Choose one HAR file, standard input (-), or --demo.');
@@ -127,27 +135,42 @@ async function compareCaptures(opts) {
   // waiting on an open stdin pipe after it has already reported an error.
   const order = opts.sources[0].path === '-' ? [1, 0] : [0, 1];
   const results = [];
+  const captures = [];
   const gateFiles = opts.failOnRegression && opts.sources.every(s => s.path && s.path !== '-') ? new Set() : null;
   for (const index of order) {
     try {
-      results[index] = analyzeHar(await loadHar(opts.sources[index], gateFiles), opts);
+      const har = await loadHar(opts.sources[index], gateFiles);
+      if (opts.pairLocalPorts) {
+        if (!Array.isArray(har?.log?.entries)) throw Error('Expected a HAR object with a log.entries array.');
+        captures[index] = har;
+      } else {
+        results[index] = analyzeHar(har, opts);
+      }
     } catch (error) {
       throw Error((index ? 'After' : 'Before') + ' capture: ' + error.message);
     }
   }
-  const [before, after] = results;
-  const comparison = compareResults(before, after);
+  let comparison;
+  if (opts.pairLocalPorts) {
+    const pair = findLocalPortPair(captures[0], captures[1]);
+    if (!pair) throw Error('--pair-local-ports needs one loopback origin per capture with the same scheme and hostname on different ports.');
+    comparison = comparePortPair(analyzeHar(captures[0], opts), captures[1], pair);
+  } else {
+    comparison = compareResults(results[0], results[1]);
+  }
   const output = opts.format === 'json'
     ? JSON.stringify(publicComparison(comparison, opts), null, 2) + '\n'
     : formatComparisonMarkdown(comparison, opts);
   process.stdout.write(output);
   if (!opts.failOnRegression) return;
-  const { counts, coverage } = comparison;
+  const { counts, coverage, before, after } = comparison;
   if (counts.increased || counts.mixed) {
     process.stderr.write('echohar: repeats or overlaps increased on a shared route.\n');
     process.exitCode = 1;
   } else if (before.unusableEntries || after.unusableEntries) {
     unusableInconclusive();
+  } else if (before.unassignedPageEntries || after.unassignedPageEntries) {
+    pageInconclusive();
   } else if (comparison.traceMayHideIncrease) {
     traceInconclusive();
   } else if (counts.timingUnknown) {
@@ -169,6 +192,11 @@ function unusableInconclusive() {
   process.exitCode = 3;
 }
 
+function pageInconclusive() {
+  process.stderr.write('echohar: missing page references prevent a complete check. Export a capture with consistent page references.\n');
+  process.exitCode = 3;
+}
+
 try {
   const opts = parseArgs(process.argv.slice(2));
   if (opts.help) process.stdout.write(help);
@@ -186,6 +214,7 @@ try {
     if (opts.failOnOverlap) {
       if (result.overlapCount > 0) process.exitCode = 1;
       else if (result.unusableEntries) unusableInconclusive();
+      else if (result.pageOverlapUncertain) pageInconclusive();
       else if (result.traceOverlapSplit) traceInconclusive();
       else if (!result.eligibleRequests || result.unknownOverlapCount) {
         process.stderr.write(!result.eligibleRequests

@@ -48,7 +48,7 @@ To inspect your site, record one interaction in the browser Network panel and ex
 
 ## Use it in GitHub Actions
 
-The [action](action.yml) compares two HARs from the same test scenario and writes the redacted report to the job summary. Run the same browser test against the baseline and the proposed change, using the same site origin and fixture data. Assert the visible outcome in both runs. If you use Playwright, give each browser context its own `recordHar.path` and close it to flush the file. [Working capture example](qa/browser/run.mjs)
+The [action](action.yml) compares two HARs from the same test scenario and writes the redacted report to the job summary. Run the same browser test with the same fixture data and check the visible outcome in both runs. EchoHAR matches exact site origins by default. Give each Playwright browser context its own `recordHar.path` and close it to flush the file. [Working capture example](qa/browser/run.mjs)
 
 Already recording Playwright artifacts? Pass the `.har.zip` files straight to the CLI, the offline page or the action. EchoHAR reads the single `.har` member and leaves the response attachments compressed. It supports ordinary ZIP archives with a stored or deflated HAR of up to 128 MiB. For other archives, extract the HAR you need and open it directly. [Playwright HAR archives](https://playwright.dev/docs/mock#recording-a-har-file)
 
@@ -68,6 +68,16 @@ node bin/echohar.mjs --compare before.har.zip after.har.zip --fail-on-regression
 ```
 
 In an application checkout, a vendored copy under `.ci/echohar` uses `uses: ./.ci/echohar`. A published copy can be referenced directly by its repository and commit. The step outputs `verdict` (`clear`, `regression`, `inconclusive`, `error`) and `exit_code`. Only `clear` passes the job step. The action needs no repository write permissions. [Workflow example](.github/workflows/ci.yml)
+
+### Compare runs on different localhost ports
+
+The included ticket widget showed **2 balcony tickets** in both runs. Each test server started on an available port. Load the [before ZIP](examples/local-ports/before.har.zip) and [after ZIP](examples/local-ports/after.har.zip) in **Compare**. Initially the two origins have no shared resources. Confirm that they are the same service, select **Pair local ports**, and open the availability route. It went from one GET to three, with two additional overlaps. [Server receipts](examples/local-ports/receipts.json)
+
+```sh
+node bin/echohar.mjs --compare examples/local-ports/before.har.zip examples/local-ports/after.har.zip --pair-local-ports --fail-on-regression
+```
+
+The example exits **1**. For the same behavior in the action, set `pair_local_ports: 'true'`. Pairing requires one HTTP(S) loopback origin per capture, with the same hostname and scheme and different ports. EchoHAR can align matching browser-generated Host, authority, Origin and Referer fields. Paths with origin-sensitive `Vary` declarations stay on their original ports. Credentials, query values, custom headers and third-party requests retain their identities. To record it yourself, install the browser-test dependencies described below and run `node qa/browser/local-ports.mjs`. [Recorder](qa/browser/local-ports.mjs)
 
 ## Use the CLI
 
@@ -112,6 +122,8 @@ Unknown timing can leave an overlap undecidable. **No increase** means the timin
 Some recorders give several calls exactly the same start time. EchoHAR shows a range when their order affects overlap. If those calls have different transfer sizes and any could have been the first, the repeat total shows a lower bound. A change in tracing alone can also make a strict comparison inconclusive. **Incomplete input** means an omitted entry could explain the apparent change. Inspect the readable groups or record the action again. Use separate baseline and candidate files for a gated run, even when they happen to contain identical data.
 
 ## What the report contains
+
+Header values ignore surrounding HTTP spaces and tabs. Page IDs are local to each export. If an archive assigns some calls to pages, or declares multiple pages, requests missing their page reference still count toward traffic. They cannot establish repeats. The report flags affected comparisons and can still confirm a regression on an independent resource. When neither references nor multiple declared pages are available, the capture has one observable scope. A missing response status can also leave successful-response coverage undecidable.
 
 The local inspector shows the host, path and available call sites. The default Markdown and JSON reports use group IDs and retain counts and transfer measurements. JSON also includes relative timings, statuses and cache signals. The original URL, filename, call sites, absolute timestamps, headers, cookies and bodies are excluded. With the CLI’s explicit `--include-endpoints` option, reports include the endpoint host and path. Review those fields before sharing.
 

@@ -54,5 +54,7 @@ jobs:
         working-directory: qa/browser
       - run: node qa/browser/run.mjs
         if: matrix.engine == 'chromium'
+      - run: node qa/browser/local-ports.mjs
+        if: matrix.engine == 'chromium'
       - run: node qa/browser/portable.mjs ${{ matrix.engine }}
         if: matrix.engine != 'chromium'

@@ -13,6 +13,9 @@ inputs:
   ignore_traceparent:
     description: Allow requests to match across traceparent values when Vary permits it.
     default: 'false'
+  pair_local_ports:
+    description: Pair one loopback origin in each capture when scheme and hostname match and ports differ.
+    default: 'false'
 outputs:
   verdict:
     description: clear, regression, inconclusive, or error.

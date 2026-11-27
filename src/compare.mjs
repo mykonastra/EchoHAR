@@ -45,9 +45,10 @@ function classify(evidence) {
   return evidence.falls ? 'reduced' : 'unchanged';
 }
 
-function captureTotals({ eligibleRequests, unusableEntries, repeatCount, overlapCount, unknownOverlapCount, repeatBytes, unknownByteCount, traceSplit, traceOverlapSplit, ignoreTraceparent, tiedStarts, ambiguousTransfer }) {
+function captureTotals({ eligibleRequests, unusableEntries, unassignedPageEntries, pageOverlapUncertain, repeatCount, overlapCount, unknownOverlapCount, repeatBytes, unknownByteCount, traceSplit, traceOverlapSplit, ignoreTraceparent, tiedStarts, ambiguousTransfer }) {
   return { eligibleRequests, repeatCount, overlapCount, repeatBytes, unknownByteCount,
     ...(unusableEntries ? { unusableEntries } : {}), ...(traceOverlapSplit ? { traceOverlapSplit: true } : {}),
+    ...(unassignedPageEntries ? { unassignedPageEntries } : {}), ...(pageOverlapUncertain ? { pageOverlapUncertain: true } : {}),
     ...(unknownOverlapCount ? { unknownOverlapCount } : {}), ...(tiedStarts ? { tiedStarts: true } : {}),
     ...(ambiguousTransfer ? { ambiguousTransfer: true } : {}),
     ...(traceSplit ? { traceSplit: true } : {}), ...(ignoreTraceparent ? { ignoreTraceparent: true } : {}) };
@@ -121,6 +122,7 @@ export function publicComparison(comparison, { includeEndpoints = false } = {}) 
   return {
     schemaVersion: 1,
     windowMs: comparison.windowMs,
+    ...(comparison.pairedLocalPorts ? { pairedLocalPorts: true } : {}),
     ...(comparison.traceMayHideIncrease ? { traceMayHideIncrease: true } : {}),
     before: captureTotals(comparison.before),
     after: captureTotals(comparison.after),
@@ -132,6 +134,7 @@ export function publicComparison(comparison, { includeEndpoints = false } = {}) 
       id: row.id, method: row.method, state: row.state,
       ...(row.partialCoverage ? { partialCoverage: true } : {}),
       ...(includeEndpoints ? { endpoint: row.endpoint } : {}),
+      ...(includeEndpoints && row.afterEndpoint ? { afterEndpoint: row.afterEndpoint } : {}),
       before: publicMeasures(row.before), after: publicMeasures(row.after),
       repeatDelta: row.repeatDelta, overlapDelta: row.overlapDelta, byteDelta: row.byteDelta,
     })),
@@ -158,6 +161,9 @@ export function formatComparisonMarkdown(comparison, options = {}) {
   if (before.unknownOverlapCount || after.unknownOverlapCount) {
     lines.push('', `Missing durations or tied starts leave ${before.unknownOverlapCount ?? 0} baseline and ${after.unknownOverlapCount ?? 0} candidate repeat overlaps undecided. Overlap counts show confirmed occurrences.`);
   }
+  if (before.unassignedPageEntries || after.unassignedPageEntries) {
+    lines.push('', `Requests missing a page reference: ${before.unassignedPageEntries ?? 0} baseline, ${after.unassignedPageEntries ?? 0} candidate. Traffic totals include them. Changes for affected resources could be explained by the missing page assignments.`);
+  }
   if (before.ambiguousTransfer || after.ambiguousTransfer) lines.push('', 'Several requests share the earliest start and have different sizes. Known repeat bytes show a lower bound.');
   if (before.unusableEntries || after.unusableEntries) {
     lines.push('', `Malformed or incomplete entries omitted: ${before.unusableEntries ?? 0} baseline, ${after.unusableEntries ?? 0} candidate. Record another capture to cover those requests.`);
@@ -167,13 +173,14 @@ export function formatComparisonMarkdown(comparison, options = {}) {
   } else if (before.traceSplit || after.traceSplit) {
     lines.push('', 'Strict matching separated nearby calls whose only recorded request difference was traceparent. Review the calls, then rerun with --ignore-traceparent to compare them without that header.');
   }
+  if (comparison.pairedLocalPorts) lines.push('', 'The operator paired two loopback ports for the same service. Routes with origin-sensitive Vary fields retain exact origins.');
   if (rows.length) {
     const show = options.includeEndpoints === true;
     lines.push('', `| Route | Method | ${show ? 'Endpoint | ' : ''}Result | Requests (before → after) | Repeat Δ | Overlap Δ | Repeat bytes Δ |`,
       `| --- | --- | ${show ? '--- | ' : ''}--- | ---: | ---: | ---: | ---: |`);
     const signed = n => n === null ? '—' : n > 0 ? '+' + n : String(n);
     for (const row of rows) {
-      const endpoint = show ? markdownCell(row.endpoint) + ' | ' : '';
+      const endpoint = show ? markdownCell(row.endpoint) + (row.afterEndpoint ? ' → ' + markdownCell(row.afterEndpoint) : '') + ' | ' : '';
       const state = row.partialCoverage ? row.state + ' on a shared variant (partial coverage)' : row.state;
       lines.push(`| ${row.id} | ${row.method} | ${endpoint}${state} | ${row.before.requests} → ${row.after.requests} | ${signed(row.repeatDelta)} | ${signed(row.overlapDelta)} | ${signed(row.byteDelta)} |`);
     }
@@ -181,6 +188,8 @@ export function formatComparisonMarkdown(comparison, options = {}) {
     let empty = 'Neither capture contains repeated requests in this window.';
     if (!before.eligibleRequests || !after.eligibleRequests) {
       empty = 'At least one capture has no eligible requests to compare.';
+    } else if (before.unassignedPageEntries || after.unassignedPageEntries) {
+      empty = 'No repeats were confirmed in the observed page groups. Missing page assignments leave the comparison inconclusive.';
     } else if (before.unusableEntries || after.unusableEntries) {
       empty = 'No repeats were confirmed among the usable entries. Incomplete entries leave the check inconclusive.';
     } else if (before.traceSplit || after.traceSplit) {

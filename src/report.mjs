@@ -6,6 +6,8 @@ export function publicReport(result, { includeEndpoints = false } = {}) {
     ignoreTraceparent: result.ignoreTraceparent === true, traceSplit: result.traceSplit === true,
     ...(result.traceOverlapSplit ? { traceOverlapSplit: true } : {}),
     ...(result.unusableEntries ? { unusableEntries: result.unusableEntries } : {}),
+    ...(result.unassignedPageEntries ? { unassignedPageEntries: result.unassignedPageEntries } : {}),
+    ...(result.pageOverlapUncertain ? { pageOverlapUncertain: true } : {}),
     repeatCount, overlapCount, repeatBytes, unknownByteCount,
     unknownOverlapCount: result.unknownOverlapCount ?? 0,
     ...(result.ambiguousTransfer ? { ambiguousTransfer: true } : {}),
@@ -54,6 +56,10 @@ export function formatMarkdown(result, options = {}) {
       : `Known transfer on repeats: **${r.repeatBytes} bytes**. Repeats with unknown transfer size: ${r.unknownByteCount}.`,
   ];
   if (!r.eligibleRequests) lines.push('', 'No eligible GET or HEAD requests were available. There is insufficient evidence to check overlap for this action.');
+  if (r.unassignedPageEntries) {
+    lines.push('', `Requests missing a page reference: ${r.unassignedPageEntries}. These requests count toward traffic totals but cannot establish a repeat group.`);
+    if (r.pageOverlapUncertain) lines.push('Some could belong to the same page as another in-flight request. The capture cannot settle those overlaps.');
+  }
   if (r.ignoreTraceparent) lines.push('', 'Matching ignored traceparent unless the response declared it in Vary or declared Vary: *.');
   if (r.unusableEntries) {
     lines.push('', `Malformed capture entries excluded from analysis: ${r.unusableEntries}. Export a fresh capture to check those requests.`);

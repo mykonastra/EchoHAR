@@ -109,6 +109,10 @@
           </div>
         </div>
         <p id="pair-trace-note" class="matching-note" role="status" hidden></p>
+        <div id="local-ports-option" class="local-ports-option" hidden>
+          <label class="trace-option"><input id="pair-local-ports" type="checkbox" aria-describedby="local-ports-note">Pair local ports</label>
+          <span id="local-ports-note"></span>
+        </div>
         <div class="pair-slots">
           <div class="pair-slot" data-side="before">
             <div class="slot-info">
@@ -148,7 +152,7 @@
         <button id="evidence-next" class="more-button" type="button">Next group</button>
       </div>
       <p id="evidence-info" role="status"></p>
-      <p id="evidence-warning" class="detail-host" hidden>Only readable requests appear here. Omitted entries could change the result for this route. Record the action again to verify it.</p>
+      <p id="evidence-warning" class="detail-host" hidden></p>
     </div>
     <div id="evidence-timeline"></div>
   </dialog>
